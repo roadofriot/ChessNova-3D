@@ -1,0 +1,445 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Public player profile, Elo rating, and multiplayer win/loss/draw statistics (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the player."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "description": "Public player display name."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Public avatar image URL or empty string."
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Short player tagline or club bio."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Current online multiplayer Elo rating (400-3500)."
+        },
+        "peakRating": {
+          "type": "number",
+          "description": "Highest achieved online Elo rating (400-3500)."
+        },
+        "wins": {
+          "type": "number",
+          "description": "Total rated online wins."
+        },
+        "losses": {
+          "type": "number",
+          "description": "Total rated online losses."
+        },
+        "draws": {
+          "type": "number",
+          "description": "Total rated online draws."
+        },
+        "gamesPlayed": {
+          "type": "number",
+          "description": "Total rated online games (wins + losses + draws)."
+        },
+        "winStreak": {
+          "type": "number",
+          "description": "Current consecutive online wins."
+        },
+        "bestStreak": {
+          "type": "number",
+          "description": "Longest consecutive online win streak."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the profile appears in the global rankings leaderboard."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the player profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile or rating update."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "photoURL",
+        "bio",
+        "rating",
+        "peakRating",
+        "wins",
+        "losses",
+        "draws",
+        "gamesPlayed",
+        "winStreak",
+        "bestStreak",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Owner-only private account info (PII isolated from public rankings) and synced cloud preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Private Google account email address."
+        },
+        "preferredTheme": {
+          "type": "string",
+          "enum": ["walnut", "marble", "obsidian", "crystal"],
+          "description": "Preferred board material theme."
+        },
+        "preferredViewDim": {
+          "type": "string",
+          "enum": ["3d", "2d"],
+          "description": "Preferred board view dimension."
+        },
+        "showCoordinates": {
+          "type": "boolean",
+          "description": "Whether board rank and file notation markers are shown."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last preference update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "preferredTheme",
+        "preferredViewDim",
+        "showCoordinates",
+        "updatedAt"
+      ]
+    },
+    "OnlineMatch": {
+      "title": "OnlineMatch",
+      "description": "Real-time multiplayer chess match state synchronized via Firestore.",
+      "type": "object",
+      "properties": {
+        "matchId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique match document identifier."
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$",
+          "description": "6-character invite code for joining a room directly."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the room is listed in the open multiplayer lobby."
+        },
+        "lobbyState": {
+          "type": "string",
+          "enum": ["open_public", "closed"],
+          "description": "Single-field indexable lobby visibility marker."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "active", "finished", "aborted"],
+          "description": "Lifecycle state of the online match."
+        },
+        "timeControlId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Time control identifier (e.g. 10+0, 5+0, 3+2, untimed)."
+        },
+        "initialSeconds": {
+          "type": "number",
+          "description": "Starting clock seconds per player (0 = untimed)."
+        },
+        "incrementSeconds": {
+          "type": "number",
+          "description": "Fischer increment in seconds per move."
+        },
+        "creatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who created the match."
+        },
+        "whiteUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the White player, or empty string if waiting."
+        },
+        "whiteName": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Display name of the White player."
+        },
+        "whiteRating": {
+          "type": "number",
+          "description": "White player Elo rating at match start."
+        },
+        "blackUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the Black player, or empty string if waiting."
+        },
+        "blackName": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Display name of the Black player."
+        },
+        "blackRating": {
+          "type": "number",
+          "description": "Black player Elo rating at match start."
+        },
+        "fen": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 120,
+          "description": "Current board position in FEN notation."
+        },
+        "turn": {
+          "type": "string",
+          "enum": ["w", "b"],
+          "description": "Side whose turn it is to move."
+        },
+        "moveCount": {
+          "type": "number",
+          "description": "Total half-moves (plies) played."
+        },
+        "lastMoveSan": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "SAN string of the most recent move."
+        },
+        "lastMoveFrom": {
+          "type": "string",
+          "maxLength": 2,
+          "description": "Origin square of the most recent move."
+        },
+        "lastMoveTo": {
+          "type": "string",
+          "maxLength": 2,
+          "description": "Destination square of the most recent move."
+        },
+        "pgn": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Complete SAN movetext history of the match."
+        },
+        "whiteClockSec": {
+          "type": "number",
+          "description": "Remaining clock seconds for White."
+        },
+        "blackClockSec": {
+          "type": "number",
+          "description": "Remaining clock seconds for Black."
+        },
+        "drawOfferBy": {
+          "type": "string",
+          "enum": ["", "w", "b"],
+          "description": "Color currently offering a draw, or empty string."
+        },
+        "winner": {
+          "type": "string",
+          "enum": ["", "w", "b", "draw"],
+          "description": "Winning side or draw once finished."
+        },
+        "resultCode": {
+          "type": "string",
+          "enum": ["*", "1-0", "0-1", "1/2-1/2"],
+          "description": "Standard chess result code."
+        },
+        "endReason": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Termination reason (Checkmate, Resignation, Time Expired, etc.)."
+        },
+        "whiteEloDelta": {
+          "type": "number",
+          "description": "Calculated Elo rating change for White upon completion."
+        },
+        "blackEloDelta": {
+          "type": "number",
+          "description": "Calculated Elo rating change for Black upon completion."
+        },
+        "whiteSettled": {
+          "type": "boolean",
+          "description": "Whether White has applied this match result to their player profile."
+        },
+        "blackSettled": {
+          "type": "boolean",
+          "description": "Whether Black has applied this match result to their player profile."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the match was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last match state update."
+        }
+      },
+      "required": [
+        "matchId",
+        "roomCode",
+        "isPublic",
+        "lobbyState",
+        "status",
+        "timeControlId",
+        "initialSeconds",
+        "incrementSeconds",
+        "creatorUid",
+        "whiteUid",
+        "whiteName",
+        "whiteRating",
+        "blackUid",
+        "blackName",
+        "blackRating",
+        "fen",
+        "turn",
+        "moveCount",
+        "lastMoveSan",
+        "lastMoveFrom",
+        "lastMoveTo",
+        "pgn",
+        "whiteClockSec",
+        "blackClockSec",
+        "drawOfferBy",
+        "winner",
+        "resultCode",
+        "endReason",
+        "whiteEloDelta",
+        "blackEloDelta",
+        "whiteSettled",
+        "blackSettled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyPuzzleSolve": {
+      "title": "DailyPuzzleSolve",
+      "description": "Immutable once-per-day tactical puzzle solve record used for the persistent daily fastest-solve leaderboard (no PII).",
+      "type": "object",
+      "properties": {
+        "solveId": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 140,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}_[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic composite document ID in format YYYY-MM-DD_{uid} enforcing once-per-day submission."
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "UTC calendar date (YYYY-MM-DD) for the daily tactical puzzle."
+        },
+        "puzzleId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic puzzle identifier selected for dateKey."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the solver."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "description": "Public display name shown on the daily leaderboard."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Public avatar image URL or empty string."
+        },
+        "solveTimeMs": {
+          "type": "number",
+          "description": "Measured puzzle solve time in milliseconds (200 to 3600000)."
+        },
+        "mistakes": {
+          "type": "number",
+          "description": "Number of wrong attempts before completing the daily puzzle (0 to 100)."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the solve record appears on the daily fastest-solve leaderboard."
+        },
+        "solvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the daily puzzle was solved."
+        }
+      },
+      "required": [
+        "solveId",
+        "dateKey",
+        "puzzleId",
+        "uid",
+        "displayName",
+        "photoURL",
+        "solveTimeMs",
+        "mistakes",
+        "isPublic",
+        "solvedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/players/{uid}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Public player profile, Elo rating, and multiplayer win/loss/draw leaderboard entries."
+    },
+    "/users/{uid}/private/account": {
+      "schema": { "$ref": "#/entities/UserPrivateAccount" },
+      "description": "Private owner-only account record storing email PII and synced visual preferences."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/OnlineMatch" },
+      "description": "Live multiplayer chess rooms and finished online match history."
+    },
+    "/dailyPuzzleSolves/{solveId}": {
+      "schema": { "$ref": "#/entities/DailyPuzzleSolve" },
+      "description": "Immutable once-per-day solve times for the global Daily Tactical Puzzle leaderboard."
+    }
+  }
+}

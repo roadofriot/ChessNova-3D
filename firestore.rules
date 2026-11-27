@@ -1,0 +1,436 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSolveId(id) {
+      return id is string && id.size() >= 12 && id.size() <= 140 && id.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}_[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalUid(id) {
+      return id is string && (id.size() == 0 || (id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$')));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Entity Validation Blueprints (Anti-Update-Gap) ---
+
+    function isValidPlayerProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'photoURL', 'bio',
+          'rating', 'peakRating', 'wins', 'losses', 'draws',
+          'gamesPlayed', 'winStreak', 'bestStreak',
+          'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'bio',
+          'rating', 'peakRating', 'wins', 'losses', 'draws',
+          'gamesPlayed', 'winStreak', 'bestStreak',
+          'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == uid
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.bio is string && data.bio.size() <= 160
+        && data.rating is int && data.rating >= 400 && data.rating <= 3500
+        && data.peakRating is int && data.peakRating >= 400 && data.peakRating <= 3500 && data.peakRating >= data.rating
+        && data.wins is int && data.wins >= 0 && data.wins <= 100000
+        && data.losses is int && data.losses >= 0 && data.losses <= 100000
+        && data.draws is int && data.draws >= 0 && data.draws <= 100000
+        && data.gamesPlayed is int && data.gamesPlayed == (data.wins + data.losses + data.draws)
+        && data.winStreak is int && data.winStreak >= 0 && data.winStreak <= data.wins
+        && data.bestStreak is int && data.bestStreak >= data.winStreak && data.bestStreak <= data.wins
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerProfileInitial(data, uid) {
+      return isValidPlayerProfile(data, uid)
+        && data.uid == request.auth.uid
+        && data.rating == 1200
+        && data.peakRating == 1200
+        && data.wins == 0
+        && data.losses == 0
+        && data.draws == 0
+        && data.gamesPlayed == 0
+        && data.winStreak == 0
+        && data.bestStreak == 0
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPrivateAccount(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'email', 'preferredTheme', 'preferredViewDim', 'showCoordinates', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'preferredTheme', 'preferredViewDim', 'showCoordinates', 'updatedAt'
+        ])
+        && data.uid == uid
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 160
+        && data.preferredTheme is string && data.preferredTheme.size() <= 16
+        && data.preferredTheme in ['walnut', 'marble', 'obsidian', 'crystal']
+        && data.preferredViewDim is string && data.preferredViewDim.size() <= 4
+        && data.preferredViewDim in ['3d', '2d']
+        && data.showCoordinates is bool
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDailyPuzzleSolve(data, solveId) {
+      return data.keys().hasAll([
+          'solveId', 'dateKey', 'puzzleId', 'uid',
+          'displayName', 'photoURL', 'solveTimeMs', 'mistakes',
+          'isPublic', 'solvedAt'
+        ])
+        && data.keys().hasOnly([
+          'solveId', 'dateKey', 'puzzleId', 'uid',
+          'displayName', 'photoURL', 'solveTimeMs', 'mistakes',
+          'isPublic', 'solvedAt'
+        ])
+        && data.solveId == solveId
+        && isValidSolveId(data.solveId)
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.puzzleId is string && data.puzzleId.size() >= 2 && data.puzzleId.size() <= 64 && data.puzzleId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.solveId == (data.dateKey + '_' + request.auth.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.solveTimeMs is int && data.solveTimeMs >= 200 && data.solveTimeMs <= 3600000
+        && data.mistakes is int && data.mistakes >= 0 && data.mistakes <= 100
+        && data.isPublic is bool && data.isPublic == true
+        && data.solvedAt is timestamp
+        && data.solvedAt == request.time;
+    }
+
+    function isValidOnlineMatch(data, matchId) {
+      return data.keys().hasAll([
+          'matchId', 'roomCode', 'isPublic', 'lobbyState', 'status',
+          'timeControlId', 'initialSeconds', 'incrementSeconds', 'creatorUid',
+          'whiteUid', 'whiteName', 'whiteRating',
+          'blackUid', 'blackName', 'blackRating',
+          'fen', 'turn', 'moveCount',
+          'lastMoveSan', 'lastMoveFrom', 'lastMoveTo', 'pgn',
+          'whiteClockSec', 'blackClockSec',
+          'drawOfferBy', 'winner', 'resultCode', 'endReason',
+          'whiteEloDelta', 'blackEloDelta', 'whiteSettled', 'blackSettled',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'matchId', 'roomCode', 'isPublic', 'lobbyState', 'status',
+          'timeControlId', 'initialSeconds', 'incrementSeconds', 'creatorUid',
+          'whiteUid', 'whiteName', 'whiteRating',
+          'blackUid', 'blackName', 'blackRating',
+          'fen', 'turn', 'moveCount',
+          'lastMoveSan', 'lastMoveFrom', 'lastMoveTo', 'pgn',
+          'whiteClockSec', 'blackClockSec',
+          'drawOfferBy', 'winner', 'resultCode', 'endReason',
+          'whiteEloDelta', 'blackEloDelta', 'whiteSettled', 'blackSettled',
+          'createdAt', 'updatedAt'
+        ])
+        && data.matchId == matchId
+        && isValidId(data.matchId) && data.matchId.size() >= 4 && data.matchId.size() <= 64
+        && data.roomCode is string && data.roomCode.size() == 6 && data.roomCode.matches('^[A-Z0-9]{6}$')
+        && data.isPublic is bool
+        && data.lobbyState is string && data.lobbyState.size() <= 16
+        && data.lobbyState in ['open_public', 'closed']
+        && data.status is string && data.status.size() <= 16
+        && data.status in ['waiting', 'active', 'finished', 'aborted']
+        && ((data.status == 'waiting' && data.isPublic == true && data.lobbyState == 'open_public')
+            || ((data.status != 'waiting' || data.isPublic == false) && data.lobbyState == 'closed'))
+        && data.timeControlId is string && data.timeControlId.size() >= 1 && data.timeControlId.size() <= 16
+        && data.initialSeconds is int && data.initialSeconds >= 0 && data.initialSeconds <= 3600
+        && data.incrementSeconds is int && data.incrementSeconds >= 0 && data.incrementSeconds <= 60
+        && isValidId(data.creatorUid)
+        && isValidOptionalUid(data.whiteUid)
+        && data.whiteName is string && data.whiteName.size() <= 48
+        && data.whiteRating is int && data.whiteRating >= 400 && data.whiteRating <= 3500
+        && isValidOptionalUid(data.blackUid)
+        && data.blackName is string && data.blackName.size() <= 48
+        && data.blackRating is int && data.blackRating >= 400 && data.blackRating <= 3500
+        && data.fen is string && data.fen.size() >= 10 && data.fen.size() <= 120
+        && data.turn is string && data.turn.size() == 1 && data.turn in ['w', 'b']
+        && data.moveCount is int && data.moveCount >= 0 && data.moveCount <= 400
+        && data.lastMoveSan is string && data.lastMoveSan.size() <= 16
+        && data.lastMoveFrom is string && data.lastMoveFrom.size() <= 2
+        && data.lastMoveTo is string && data.lastMoveTo.size() <= 2
+        && data.pgn is string && data.pgn.size() <= 4000
+        && data.whiteClockSec is number && data.whiteClockSec >= 0 && data.whiteClockSec <= 7200
+        && data.blackClockSec is number && data.blackClockSec >= 0 && data.blackClockSec <= 7200
+        && data.drawOfferBy is string && data.drawOfferBy.size() <= 1 && data.drawOfferBy in ['', 'w', 'b']
+        && data.winner is string && data.winner.size() <= 4 && data.winner in ['', 'w', 'b', 'draw']
+        && data.resultCode is string && data.resultCode.size() <= 7 && data.resultCode in ['*', '1-0', '0-1', '1/2-1/2']
+        && data.endReason is string && data.endReason.size() <= 64
+        && data.whiteEloDelta is int && data.whiteEloDelta >= -64 && data.whiteEloDelta <= 64
+        && data.blackEloDelta is int && data.blackEloDelta >= -64 && data.blackEloDelta <= 64
+        && data.whiteSettled is bool
+        && data.blackSettled is bool
+        && (
+          (data.status == 'finished'
+            && data.winner in ['w', 'b', 'draw']
+            && data.resultCode in ['1-0', '0-1', '1/2-1/2']
+            && data.endReason.size() >= 1)
+          || (data.status != 'finished'
+            && data.winner == ''
+            && data.resultCode == '*'
+            && data.whiteEloDelta == 0
+            && data.blackEloDelta == 0
+            && data.whiteSettled == false
+            && data.blackSettled == false)
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOnlineMatchCreate(data, matchId) {
+      return isValidOnlineMatch(data, matchId)
+        && data.creatorUid == request.auth.uid
+        && data.status == 'waiting'
+        && data.moveCount == 0
+        && data.turn == 'w'
+        && data.winner == ''
+        && data.resultCode == '*'
+        && data.endReason == ''
+        && data.drawOfferBy == ''
+        && data.whiteEloDelta == 0
+        && data.blackEloDelta == 0
+        && data.whiteSettled == false
+        && data.blackSettled == false
+        && ((data.whiteUid == request.auth.uid && data.blackUid == '')
+            || (data.blackUid == request.auth.uid && data.whiteUid == ''))
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isJoinMatchAction() {
+      return existing().status == 'waiting'
+        && incoming().status == 'active'
+        && incoming().lobbyState == 'closed'
+        && incoming().updatedAt == request.time
+        && existing().creatorUid != request.auth.uid
+        && (
+          (existing().blackUid == ''
+            && incoming().blackUid == request.auth.uid
+            && incoming().whiteUid == existing().whiteUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['blackUid', 'blackName', 'blackRating', 'status', 'lobbyState', 'updatedAt']))
+          || (existing().whiteUid == ''
+            && incoming().whiteUid == request.auth.uid
+            && incoming().blackUid == existing().blackUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['whiteUid', 'whiteName', 'whiteRating', 'status', 'lobbyState', 'updatedAt']))
+        );
+    }
+
+    function isAbortWaitingMatchAction() {
+      return existing().status == 'waiting'
+        && existing().creatorUid == request.auth.uid
+        && incoming().status == 'aborted'
+        && incoming().lobbyState == 'closed'
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lobbyState', 'updatedAt']);
+    }
+
+    function isPlayMoveAction() {
+      return existing().status == 'active'
+        && incoming().status in ['active', 'finished']
+        && incoming().moveCount == existing().moveCount + 1
+        && incoming().turn != existing().turn
+        && ((existing().turn == 'w' && existing().whiteUid == request.auth.uid)
+            || (existing().turn == 'b' && existing().blackUid == request.auth.uid))
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fen', 'turn', 'moveCount',
+          'lastMoveSan', 'lastMoveFrom', 'lastMoveTo', 'pgn',
+          'whiteClockSec', 'blackClockSec',
+          'drawOfferBy', 'status', 'winner', 'resultCode', 'endReason',
+          'whiteEloDelta', 'blackEloDelta', 'updatedAt'
+        ]);
+    }
+
+    function isDrawOfferAction() {
+      return existing().status == 'active'
+        && (existing().whiteUid == request.auth.uid || existing().blackUid == request.auth.uid)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['drawOfferBy', 'updatedAt']);
+    }
+
+    function isEndMatchAction() {
+      return existing().status == 'active'
+        && (existing().whiteUid == request.auth.uid || existing().blackUid == request.auth.uid)
+        && incoming().status == 'finished'
+        && incoming().winner in ['w', 'b', 'draw']
+        && incoming().resultCode in ['1-0', '0-1', '1/2-1/2']
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'winner', 'resultCode', 'endReason',
+          'drawOfferBy', 'whiteClockSec', 'blackClockSec',
+          'whiteEloDelta', 'blackEloDelta', 'updatedAt'
+        ]);
+    }
+
+    function isSettleScoreAction() {
+      return existing().status == 'finished'
+        && incoming().status == 'finished'
+        && incoming().updatedAt == request.time
+        && (
+          (existing().whiteUid == request.auth.uid
+            && existing().whiteSettled == false
+            && incoming().whiteSettled == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['whiteSettled', 'updatedAt']))
+          || (existing().blackUid == request.auth.uid
+            && existing().blackSettled == false
+            && incoming().blackSettled == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['blackSettled', 'updatedAt']))
+        );
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Public Player Profiles & Global Elo Rankings (Zero PII)
+    match /players/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn() && resource.data.isPublic == true;
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPlayerProfileInitial(incoming(), uid);
+
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPlayerProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Owner updates display name, avatar, or bio
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'bio', 'updatedAt'])
+          ||
+          // Action 2: Owner settles a completed match (+1 game, bounded Elo delta)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'rating', 'peakRating', 'wins', 'losses', 'draws',
+              'gamesPlayed', 'winStreak', 'bestStreak', 'updatedAt'
+            ])
+            && incoming().gamesPlayed == existing().gamesPlayed + 1
+            && incoming().rating >= existing().rating - 64
+            && incoming().rating <= existing().rating + 64
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 2. Owner-Only Private Account Info & Cloud Preferences (Strict PII Isolation)
+    match /users/{uid}/private/{docId} {
+      allow get: if isOwner(uid) && isValidId(uid) && docId == 'account';
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isOwner(uid)
+        && isValidId(uid)
+        && docId == 'account'
+        && isValidPrivateAccount(incoming(), uid);
+
+      allow update: if isVerifiedUser()
+        && isOwner(uid)
+        && isValidId(uid)
+        && docId == 'account'
+        && isValidPrivateAccount(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'preferredTheme', 'preferredViewDim', 'showCoordinates', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // 3. Live Online Multiplayer Matches
+    match /matches/{matchId} {
+      allow get: if isSignedIn()
+        && isValidId(matchId)
+        && (
+          resource.data.lobbyState == 'open_public'
+          || resource.data.status == 'waiting'
+          || resource.data.whiteUid == request.auth.uid
+          || resource.data.blackUid == request.auth.uid
+        );
+
+      allow list: if isSignedIn()
+        && (
+          resource.data.lobbyState == 'open_public'
+          || resource.data.whiteUid == request.auth.uid
+          || resource.data.blackUid == request.auth.uid
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidId(matchId)
+        && isValidOnlineMatchCreate(incoming(), matchId)
+        && exists(/databases/$(database)/documents/players/$(request.auth.uid));
+
+      allow update: if isVerifiedUser()
+        && isValidId(matchId)
+        && isValidOnlineMatch(incoming(), matchId)
+        && incoming().matchId == existing().matchId
+        && incoming().roomCode == existing().roomCode
+        && incoming().creatorUid == existing().creatorUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isJoinMatchAction()
+          || isAbortWaitingMatchAction()
+          || isPlayMoveAction()
+          || isDrawOfferAction()
+          || isEndMatchAction()
+          || isSettleScoreAction()
+        );
+
+      allow delete: if false;
+    }
+
+    // 4. Daily Tactical Puzzle Fastest-Solve Leaderboard (Once-per-day immutable solves, Zero PII)
+    match /dailyPuzzleSolves/{solveId} {
+      allow get: if isSignedIn() && isValidSolveId(solveId);
+      allow list: if isSignedIn() && resource.data.isPublic == true;
+
+      allow create: if isVerifiedUser()
+        && isValidSolveId(solveId)
+        && isValidDailyPuzzleSolve(incoming(), solveId)
+        && exists(/databases/$(database)/documents/players/$(request.auth.uid));
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

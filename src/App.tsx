@@ -1,0 +1,3597 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Chess, type Color, type Move, type PieceSymbol, type Square } from 'chess.js';
+import {
+  Lightbulb,
+  Undo2,
+  Redo2,
+  Camera,
+  Lock,
+  Unlock,
+  Volume2,
+  VolumeX,
+  Plus,
+  BookOpen,
+  BarChart3,
+  Puzzle,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
+  Flag,
+  Handshake,
+  RotateCcw,
+  Box,
+  Grid2X2,
+  ArrowRight,
+  X,
+  SlidersHorizontal,
+  Globe,
+  Copy,
+  Check,
+  Flame,
+  GraduationCap,
+  Trophy,
+  Clock,
+} from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  BOARD_THEMES,
+  DEFAULT_AUDIO_SETTINGS,
+  DIFFICULTY_PROFILES,
+  TIME_CONTROLS,
+  type AudioSettings,
+  type BoardThemeId,
+  type CameraPreset,
+  type ChessPuzzle,
+  type CoachMessage,
+  type DailyPuzzleSolveDoc,
+  type EngineAnalysisResult,
+  type GameConfig,
+  type GameOverState,
+  type GameReviewReport,
+  type LocalDailySolveRecord,
+  type OnlineMatchDoc,
+  type OpeningRepertoireLine,
+  type PlayerProfile,
+  type ProgressiveHint,
+  type SavedGameRecord,
+  type ViewDimension,
+  type VisualArrow,
+} from './types/chess';
+import { ChessScene3D, type BoardVisualState } from './chess3d/ChessScene3D';
+import { Board2D } from './components/Board2D';
+import { TitleOverlay } from './components/TitleOverlay';
+import { GameOverModal, NewGameModal, PromotionModal } from './components/GameModals';
+import { InspectorDrawer, type AcademySubTab, type DrawerTab } from './components/InspectorDrawer';
+import { ChessPieceSVG } from './components/ChessPieceSVG';
+import { engineClient } from './engine/engineClient';
+import {
+  answerCoachQuestion,
+  buildProgressiveHint,
+  computeThreatOverlay,
+  formatEvalScore,
+} from './engine/tacticsAnalyzer';
+import { detectOpening } from './data/openings';
+import { OPENING_REPERTOIRE } from './data/openingRepertoire';
+import {
+  CURATED_PUZZLES,
+  formatSolveDuration,
+  getDailyPuzzleForDate,
+  getUtcDateKey,
+} from './data/puzzles';
+import { soundEngine } from './audio/soundEngine';
+import { auth, signInWithGoogle, signOutGoogle } from './firebase/client';
+import {
+  abortWaitingMatch,
+  createOnlineMatch,
+  ensurePlayerProfile,
+  finishOnlineMatch,
+  joinOnlineMatch,
+  loadPrivateAccountPrefs,
+  settleFinishedMatchForPlayer,
+  submitOnlineMove,
+  subscribeToLeaderboard,
+  subscribeToMatch,
+  subscribeToMyMatches,
+  subscribeToOpenMatches,
+  subscribeToPlayerProfile,
+  syncPrivateAccountPrefs,
+  updateDrawOffer,
+  updatePlayerProfileInfo,
+} from './firebase/multiplayerService';
+import {
+  submitDailyPuzzleSolve,
+  subscribeToDailyPuzzleLeaderboard,
+} from './firebase/dailyPuzzleService';
+
+const STORAGE_ACTIVE_KEY = 'chessnova3d_active_v1';
+const STORAGE_HISTORY_KEY = 'chessnova3d_history_v1';
+const STORAGE_PREFS_KEY = 'chessnova3d_prefs_v1';
+
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+const PIECE_VALUES: Record<PieceSymbol, number> = {
+  p: 1,
+  n: 3,
+  b: 3,
+  r: 5,
+  q: 9,
+  k: 0,
+};
+
+const CAMERA_CYCLE: CameraPreset[] = ['white', 'cinematic', 'top', 'black', 'side'];
+
+interface PersistedPrefs {
+  theme: BoardThemeId;
+  viewDim: ViewDimension;
+  cameraLocked: boolean;
+  showCoordinates: boolean;
+  muted?: boolean;
+  audioSettings: AudioSettings;
+  puzzleRating: number;
+  puzzleStreak: number;
+  solvedPuzzleIds: string[];
+  masteredOpeningIds: string[];
+  dailySolves: Record<string, LocalDailySolveRecord>;
+}
+
+interface PersistedActiveGame {
+  startFen: string;
+  sanHistory: string[];
+  config: GameConfig;
+  clocks: { w: number; b: number };
+  theme: BoardThemeId;
+  viewDim: ViewDimension;
+  showCoordinates?: boolean;
+}
+
+const VALID_THEMES: BoardThemeId[] = ['walnut', 'marble', 'obsidian', 'crystal'];
+
+function normalizeTheme(value: unknown): BoardThemeId {
+  return typeof value === 'string' && VALID_THEMES.includes(value as BoardThemeId)
+    ? (value as BoardThemeId)
+    : 'walnut';
+}
+
+function normalizeViewDim(value: unknown): ViewDimension {
+  return value === '2d' ? '2d' : '3d';
+}
+
+function clampUnit(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.min(1, value))
+    : fallback;
+}
+
+function loadPrefs(): PersistedPrefs {
+  try {
+    const raw = localStorage.getItem(STORAGE_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedPrefs>;
+      const savedAudio = parsed.audioSettings;
+      const audioSettings: AudioSettings = {
+        masterMuted:
+          typeof savedAudio?.masterMuted === 'boolean'
+            ? savedAudio.masterMuted
+            : Boolean(parsed.muted),
+        uiClicks:
+          typeof savedAudio?.uiClicks === 'boolean'
+            ? savedAudio.uiClicks
+            : DEFAULT_AUDIO_SETTINGS.uiClicks,
+        moveSounds:
+          typeof savedAudio?.moveSounds === 'boolean'
+            ? savedAudio.moveSounds
+            : DEFAULT_AUDIO_SETTINGS.moveSounds,
+        gameEndFanfare:
+          typeof savedAudio?.gameEndFanfare === 'boolean'
+            ? savedAudio.gameEndFanfare
+            : DEFAULT_AUDIO_SETTINGS.gameEndFanfare,
+        moveVolume: clampUnit(savedAudio?.moveVolume, DEFAULT_AUDIO_SETTINGS.moveVolume),
+        captureVolume: clampUnit(savedAudio?.captureVolume, DEFAULT_AUDIO_SETTINGS.captureVolume),
+        checkVolume: clampUnit(savedAudio?.checkVolume, DEFAULT_AUDIO_SETTINGS.checkVolume),
+      };
+      return {
+        theme: normalizeTheme(parsed.theme),
+        viewDim: normalizeViewDim(parsed.viewDim),
+        cameraLocked: Boolean(parsed.cameraLocked),
+        showCoordinates:
+          typeof parsed.showCoordinates === 'boolean' ? parsed.showCoordinates : true,
+        muted: audioSettings.masterMuted,
+        audioSettings,
+        puzzleRating: parsed.puzzleRating ?? 1000,
+        puzzleStreak: parsed.puzzleStreak ?? 0,
+        solvedPuzzleIds: Array.isArray(parsed.solvedPuzzleIds) ? parsed.solvedPuzzleIds : [],
+        masteredOpeningIds: Array.isArray(parsed.masteredOpeningIds)
+          ? parsed.masteredOpeningIds
+          : [],
+        dailySolves:
+          parsed.dailySolves && typeof parsed.dailySolves === 'object' ? parsed.dailySolves : {},
+      };
+    }
+  } catch {
+    // ignore storage failures
+  }
+  return {
+    theme: 'walnut',
+    viewDim: '3d',
+    cameraLocked: false,
+    showCoordinates: true,
+    muted: false,
+    audioSettings: { ...DEFAULT_AUDIO_SETTINGS },
+    puzzleRating: 1000,
+    puzzleStreak: 0,
+    solvedPuzzleIds: [],
+    masteredOpeningIds: [],
+    dailySolves: {},
+  };
+}
+
+function loadSavedHistory(): SavedGameRecord[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_HISTORY_KEY);
+    if (raw) return JSON.parse(raw) as SavedGameRecord[];
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function loadSavedActiveGame(): PersistedActiveGame | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_ACTIVE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedActiveGame>;
+      if (
+        parsed &&
+        Array.isArray(parsed.sanHistory) &&
+        parsed.config &&
+        parsed.config.mode !== 'online' &&
+        parsed.config.mode !== 'opening' &&
+        parsed.config.mode !== 'puzzle' &&
+        parsed.startFen
+      ) {
+        return {
+          startFen: parsed.startFen,
+          sanHistory: parsed.sanHistory,
+          config: parsed.config,
+          clocks: parsed.clocks ?? { w: 600, b: 600 },
+          theme: normalizeTheme(parsed.theme),
+          viewDim: normalizeViewDim(parsed.viewDim),
+          showCoordinates:
+            typeof parsed.showCoordinates === 'boolean' ? parsed.showCoordinates : undefined,
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function formatClock(sec: number): string {
+  const safe = Math.max(0, Math.ceil(sec));
+  const mins = Math.floor(safe / 60);
+  const rem = safe % 60;
+  return `${mins}:${rem.toString().padStart(2, '0')}`;
+}
+
+function computeCapturedAndMaterial(fen: string): {
+  capturedByWhite: PieceSymbol[];
+  capturedByBlack: PieceSymbol[];
+  materialDiff: number;
+} {
+  const startCounts: Record<PieceSymbol, number> = { p: 8, n: 2, b: 2, r: 2, q: 1, k: 1 };
+  const wNow: Record<PieceSymbol, number> = { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 };
+  const bNow: Record<PieceSymbol, number> = { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 };
+
+  const chess = new Chess(fen);
+  let wMat = 0;
+  let bMat = 0;
+  chess.board().forEach((row) =>
+    row.forEach((cell) => {
+      if (!cell) return;
+      if (cell.color === 'w') {
+        wNow[cell.type]++;
+        wMat += PIECE_VALUES[cell.type];
+      } else {
+        bNow[cell.type]++;
+        bMat += PIECE_VALUES[cell.type];
+      }
+    })
+  );
+
+  const order: PieceSymbol[] = ['q', 'r', 'b', 'n', 'p'];
+  const capturedByWhite: PieceSymbol[] = [];
+  const capturedByBlack: PieceSymbol[] = [];
+
+  for (const t of order) {
+    const missingB = Math.max(0, startCounts[t] - bNow[t]);
+    const missingW = Math.max(0, startCounts[t] - wNow[t]);
+    for (let i = 0; i < missingB; i++) capturedByWhite.push(t);
+    for (let i = 0; i < missingW; i++) capturedByBlack.push(t);
+  }
+
+  return {
+    capturedByWhite,
+    capturedByBlack,
+    materialDiff: wMat - bMat,
+  };
+}
+
+function findKingSquareInCheck(chess: Chess): Square | null {
+  if (!chess.isCheck()) return null;
+  const turn = chess.turn();
+  for (const row of chess.board()) {
+    for (const cell of row) {
+      if (cell && cell.type === 'k' && cell.color === turn) {
+        return cell.square;
+      }
+    }
+  }
+  return null;
+}
+
+export default function App() {
+  const initialPrefs = useMemo(() => loadPrefs(), []);
+  const [savedActiveSnapshot] = useState<PersistedActiveGame | null>(() => loadSavedActiveGame());
+
+  // Shell & Visual State (restored from localStorage for exact visual continuity)
+  const [phase, setPhase] = useState<'title' | 'playing'>(() =>
+    savedActiveSnapshot ? 'playing' : 'title'
+  );
+  const [viewDim, setViewDim] = useState<ViewDimension>(
+    savedActiveSnapshot?.viewDim ?? initialPrefs.viewDim
+  );
+  const [theme, setTheme] = useState<BoardThemeId>(
+    savedActiveSnapshot?.theme ?? initialPrefs.theme
+  );
+  const [showCoordinates, setShowCoordinates] = useState<boolean>(
+    savedActiveSnapshot?.showCoordinates ?? initialPrefs.showCoordinates
+  );
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(initialPrefs.audioSettings);
+  const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
+  const [cameraPresetIdx, setCameraPresetIdx] = useState<number>(0);
+  const [cameraLocked, setCameraLocked] = useState<boolean>(initialPrefs.cameraLocked);
+  const [board2dFlipped, setBoard2dFlipped] = useState<boolean>(
+    () =>
+      Boolean(
+        savedActiveSnapshot?.config.mode === 'ai' &&
+          savedActiveSnapshot?.config.playerColor === 'b'
+      )
+  );
+
+  // Modals & On-Demand Drawer
+  const [setupOpen, setSetupOpen] = useState<boolean>(false);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('coach');
+  const [academySubTab, setAcademySubTab] = useState<AcademySubTab>('daily');
+  const [showGameOverModal, setShowGameOverModal] = useState<boolean>(false);
+  const [pendingPromotion, setPendingPromotion] = useState<{
+    from: Square;
+    to: Square;
+    color: Color;
+  } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'resign' | 'draw' | null>(null);
+
+  // Core Game State (hydrated from active session if browser reloaded mid-game)
+  const [config, setConfig] = useState<GameConfig>(
+    () =>
+      savedActiveSnapshot?.config ?? {
+        mode: 'ai',
+        difficulty: 'intermediate',
+        playerColor: 'w',
+        timeControlId: '10+0',
+      }
+  );
+  const [startFen, setStartFen] = useState<string>(
+    () => savedActiveSnapshot?.startFen ?? START_FEN
+  );
+  const [sanHistory, setSanHistory] = useState<string[]>(
+    () => savedActiveSnapshot?.sanHistory ?? []
+  );
+  const [redoStack, setRedoStack] = useState<string[]>([]);
+  const [viewPly, setViewPly] = useState<number>(
+    () => savedActiveSnapshot?.sanHistory.length ?? 0
+  );
+  const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
+  const [lastMoveAnim, setLastMoveAnim] = useState<BoardVisualState['lastMoveAnimation']>(null);
+  const [gameOver, setGameOver] = useState<GameOverState | null>(null);
+  const [aiThinking, setAiThinking] = useState<boolean>(false);
+
+  // Clocks
+  const [clocks, setClocks] = useState<{ w: number; b: number }>(
+    () => savedActiveSnapshot?.clocks ?? { w: 600, b: 600 }
+  );
+
+  // Engine Analysis, Progressive Hints & Coach
+  const [engineAnalysis, setEngineAnalysis] = useState<EngineAnalysisResult | null>(null);
+  const [analyzingPosition, setAnalyzingPosition] = useState<boolean>(false);
+  const [progressiveHint, setProgressiveHint] = useState<ProgressiveHint | null>(null);
+  const [showThreatMap, setShowThreatMap] = useState<boolean>(false);
+  const [showThreatArrow, setShowThreatArrow] = useState<boolean>(false);
+  const [showCandidateArrows, setShowCandidateArrows] = useState<boolean>(false);
+  const [coachMessages, setCoachMessages] = useState<CoachMessage[]>([]);
+  const [reviewReport, setReviewReport] = useState<GameReviewReport | null>(null);
+  const [reviewLoading, setReviewLoading] = useState<boolean>(false);
+
+  // Puzzles, Daily Challenge & Local Persistence
+  const dailyDateKey = useMemo(() => getUtcDateKey(), []);
+  const dailyPuzzle = useMemo(() => getDailyPuzzleForDate(dailyDateKey), [dailyDateKey]);
+  const [activePuzzle, setActivePuzzle] = useState<ChessPuzzle | null>(null);
+  const [puzzleStepIdx, setPuzzleStepIdx] = useState<number>(0);
+  const [puzzleStatus, setPuzzleStatus] = useState<'solving' | 'wrong' | 'solved'>('solving');
+  const [isDailyPuzzleActive, setIsDailyPuzzleActive] = useState<boolean>(false);
+  const [dailyElapsedMs, setDailyElapsedMs] = useState<number>(0);
+  const [dailyMistakes, setDailyMistakes] = useState<number>(0);
+  const [dailyLeaderboard, setDailyLeaderboard] = useState<DailyPuzzleSolveDoc[]>([]);
+  const [localDailySolves, setLocalDailySolves] = useState<Record<string, LocalDailySolveRecord>>(
+    initialPrefs.dailySolves
+  );
+  const [submittingDailySolve, setSubmittingDailySolve] = useState<boolean>(false);
+  const [puzzleRating, setPuzzleRating] = useState<number>(initialPrefs.puzzleRating);
+  const [puzzleStreak, setPuzzleStreak] = useState<number>(initialPrefs.puzzleStreak);
+  const [solvedPuzzleIds, setSolvedPuzzleIds] = useState<string[]>(initialPrefs.solvedPuzzleIds);
+  const [savedGames, setSavedGames] = useState<SavedGameRecord[]>(() => loadSavedHistory());
+
+  // Opening Repertoire Practice State
+  const [activeOpening, setActiveOpening] = useState<OpeningRepertoireLine | null>(null);
+  const [openingStepIdx, setOpeningStepIdx] = useState<number>(0);
+  const [openingStatus, setOpeningStatus] = useState<'ready' | 'correct' | 'wrong' | 'completed'>(
+    'ready'
+  );
+  const [openingFeedback, setOpeningFeedback] = useState<string>('');
+  const [openingMistakes, setOpeningMistakes] = useState<number>(0);
+  const [masteredOpeningIds, setMasteredOpeningIds] = useState<string[]>(
+    initialPrefs.masteredOpeningIds
+  );
+
+  // Online / Offline Connectivity, Google Auth, Rankings & Real-Time Multiplayer
+  const [isOnlineNetwork, setIsOnlineNetwork] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [playerProfile, setPlayerProfile] = useState<PlayerProfile | null>(null);
+  const [leaderboard, setLeaderboard] = useState<PlayerProfile[]>([]);
+  const [openMatches, setOpenMatches] = useState<OnlineMatchDoc[]>([]);
+  const [myOnlineMatches, setMyOnlineMatches] = useState<OnlineMatchDoc[]>([]);
+  const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
+  const [activeOnlineMatch, setActiveOnlineMatch] = useState<OnlineMatchDoc | null>(null);
+  const [onlineMovePending, setOnlineMovePending] = useState<boolean>(false);
+  const [copiedRoomCode, setCopiedRoomCode] = useState<boolean>(false);
+
+  // Isolated 3D WebGL refs
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<ChessScene3D | null>(null);
+  const onSquareClickRef = useRef<(sq: Square) => void>(() => {});
+  const aiTurnTokenRef = useRef<number>(0);
+  const analysisTokenRef = useRef<number>(0);
+  const dailyStartMsRef = useRef<number | null>(null);
+  const openingReplyTimerRef = useRef<number | null>(null);
+  const openingTokenRef = useRef<number>(0);
+  const autoSyncedDailyKeyRef = useRef<string | null>(null);
+  const visualPrefsRef = useRef({ theme, viewDim, showCoordinates });
+  const cloudPrefsLoadedRef = useRef<boolean>(false);
+  const settlingMatchIdsRef = useRef<Set<string>>(new Set());
+  const lastSyncedOnlineMatchIdRef = useRef<string | null>(null);
+  const lastSyncedOnlineMoveCountRef = useRef<number>(-1);
+  const onlineGameOverShownRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    visualPrefsRef.current = { theme, viewDim, showCoordinates };
+  }, [theme, viewDim, showCoordinates]);
+
+  // Track browser online / offline status for seamless dual-mode operation
+  useEffect(() => {
+    const goOnline = () => setIsOnlineNetwork(true);
+    const goOffline = () => setIsOnlineNetwork(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  // Firebase Google Auth & Real-Time Firestore Subscriptions (only active when signed in)
+  useEffect(() => {
+    let unsubProfile: (() => void) | null = null;
+    let unsubLeaderboard: (() => void) | null = null;
+    let unsubOpen: (() => void) | null = null;
+    let unsubMyMatches: (() => void) | null = null;
+
+    const cleanupSubs = () => {
+      unsubProfile?.();
+      unsubLeaderboard?.();
+      unsubOpen?.();
+      unsubMyMatches?.();
+      unsubProfile = null;
+      unsubLeaderboard = null;
+      unsubOpen = null;
+      unsubMyMatches = null;
+    };
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      cleanupSubs();
+      if (!user) {
+        setAuthUser(null);
+        setPlayerProfile(null);
+        setLeaderboard([]);
+        setOpenMatches([]);
+        setMyOnlineMatches([]);
+        cloudPrefsLoadedRef.current = false;
+        setAuthLoading(false);
+        return;
+      }
+
+      setAuthUser(user);
+      setAuthLoading(false);
+
+      try {
+        await ensurePlayerProfile(user, visualPrefsRef.current);
+        const cloudPrefs = await loadPrivateAccountPrefs(user.uid);
+        if (cloudPrefs && !savedActiveSnapshot) {
+          setTheme(normalizeTheme(cloudPrefs.preferredTheme));
+          setViewDim(normalizeViewDim(cloudPrefs.preferredViewDim));
+          setShowCoordinates(cloudPrefs.showCoordinates);
+        }
+        cloudPrefsLoadedRef.current = true;
+      } catch (err) {
+        console.error('Failed to bootstrap player profile:', err);
+      }
+
+      unsubProfile = subscribeToPlayerProfile(user.uid, (prof) => {
+        setPlayerProfile(prof);
+      });
+      unsubLeaderboard = subscribeToLeaderboard((players) => {
+        setLeaderboard(players);
+      });
+      unsubOpen = subscribeToOpenMatches((matches) => {
+        setOpenMatches(matches);
+      });
+      unsubMyMatches = subscribeToMyMatches(user.uid, (matches) => {
+        setMyOnlineMatches(matches);
+      });
+    });
+
+    return () => {
+      cleanupSubs();
+      unsubAuth();
+    };
+  }, [savedActiveSnapshot]);
+
+  // Sync visual prefs to cloud account when signed in & online
+  useEffect(() => {
+    if (!authUser || !cloudPrefsLoadedRef.current || !isOnlineNetwork) return;
+    syncPrivateAccountPrefs(authUser.uid, authUser.email ?? '', {
+      theme,
+      viewDim,
+      showCoordinates,
+    }).catch(() => {
+      // ignore transient offline sync failures; localStorage always holds local truth
+    });
+  }, [authUser, isOnlineNetwork, theme, viewDim, showCoordinates]);
+
+  // Atomic ELO & W/L/D self-settlement for any finished online matches
+  useEffect(() => {
+    if (!playerProfile || !isOnlineNetwork) return;
+    const unsettled = myOnlineMatches.find((m) => {
+      if (m.status !== 'finished' || m.winner === '') return false;
+      if (settlingMatchIdsRef.current.has(m.matchId)) return false;
+      const isWhite = m.whiteUid === playerProfile.uid;
+      const isBlack = m.blackUid === playerProfile.uid;
+      return (isWhite && !m.whiteSettled) || (isBlack && !m.blackSettled);
+    });
+    if (!unsettled) return;
+
+    settlingMatchIdsRef.current.add(unsettled.matchId);
+    settleFinishedMatchForPlayer(unsettled, playerProfile).catch((err) => {
+      console.error('Match settlement failed:', err);
+      settlingMatchIdsRef.current.delete(unsettled.matchId);
+    });
+  }, [myOnlineMatches, playerProfile, isOnlineNetwork]);
+
+  // Subscribe to currently active online match document
+  useEffect(() => {
+    if (!activeMatchId || !authUser) {
+      setActiveOnlineMatch(null);
+      return;
+    }
+    return subscribeToMatch(activeMatchId, (match) => {
+      setActiveOnlineMatch(match);
+    });
+  }, [activeMatchId, authUser]);
+
+  // Subscribe to today's Daily Tactical Puzzle persistent fastest-solve leaderboard
+  useEffect(() => {
+    if (!authUser) {
+      setDailyLeaderboard([]);
+      return;
+    }
+    return subscribeToDailyPuzzleLeaderboard(dailyDateKey, (entries) => {
+      setDailyLeaderboard(entries);
+    });
+  }, [authUser, dailyDateKey]);
+
+  const myDailySolve = useMemo(() => {
+    if (!authUser) return null;
+    return dailyLeaderboard.find((entry) => entry.uid === authUser.uid) ?? null;
+  }, [dailyLeaderboard, authUser]);
+
+  const localDailySolve = localDailySolves[dailyDateKey] ?? null;
+
+  const isOfficialDailyRun =
+    config.mode === 'puzzle' &&
+    isDailyPuzzleActive &&
+    !myDailySolve &&
+    !localDailySolve;
+
+  const handleSubmitLocalDailyToCloud = useCallback(async () => {
+    if (
+      !authUser ||
+      !playerProfile ||
+      !localDailySolve ||
+      myDailySolve ||
+      !isOnlineNetwork ||
+      submittingDailySolve
+    ) {
+      return;
+    }
+    setSubmittingDailySolve(true);
+    try {
+      await submitDailyPuzzleSolve({
+        profile: playerProfile,
+        dateKey: localDailySolve.dateKey,
+        puzzleId: localDailySolve.puzzleId,
+        solveTimeMs: localDailySolve.solveTimeMs,
+        mistakes: localDailySolve.mistakes,
+      });
+      setLocalDailySolves((prev) => ({
+        ...prev,
+        [localDailySolve.dateKey]: { ...localDailySolve, syncedToCloud: true },
+      }));
+    } catch (err) {
+      console.error('Failed to publish daily puzzle solve:', err);
+    } finally {
+      setSubmittingDailySolve(false);
+    }
+  }, [
+    authUser,
+    playerProfile,
+    localDailySolve,
+    myDailySolve,
+    isOnlineNetwork,
+    submittingDailySolve,
+  ]);
+
+  // Auto-sync an offline/signed-out Daily Puzzle solve once the player signs in
+  useEffect(() => {
+    if (
+      !authUser ||
+      !playerProfile ||
+      !localDailySolve ||
+      myDailySolve ||
+      !isOnlineNetwork ||
+      submittingDailySolve
+    ) {
+      return;
+    }
+    const syncKey = `${dailyDateKey}_${authUser.uid}`;
+    if (autoSyncedDailyKeyRef.current === syncKey) return;
+    autoSyncedDailyKeyRef.current = syncKey;
+    handleSubmitLocalDailyToCloud();
+  }, [
+    authUser,
+    playerProfile,
+    localDailySolve,
+    myDailySolve,
+    isOnlineNetwork,
+    submittingDailySolve,
+    dailyDateKey,
+    handleSubmitLocalDailyToCloud,
+  ]);
+
+  // Live stopwatch for today's official Daily Puzzle attempt
+  useEffect(() => {
+    if (
+      phase !== 'playing' ||
+      config.mode !== 'puzzle' ||
+      !isDailyPuzzleActive ||
+      puzzleStatus === 'solved' ||
+      myDailySolve ||
+      localDailySolve
+    ) {
+      return;
+    }
+    if (dailyStartMsRef.current === null) {
+      dailyStartMsRef.current = performance.now();
+    }
+    const interval = window.setInterval(() => {
+      if (dailyStartMsRef.current !== null) {
+        setDailyElapsedMs(Math.max(0, performance.now() - dailyStartMsRef.current));
+      }
+    }, 80);
+    return () => window.clearInterval(interval);
+  }, [
+    phase,
+    config.mode,
+    isDailyPuzzleActive,
+    puzzleStatus,
+    myDailySolve,
+    localDailySolve,
+  ]);
+
+  // Sync granular audio settings to procedural sound engine
+  useEffect(() => {
+    soundEngine.setSettings(audioSettings);
+  }, [audioSettings]);
+
+  // Persist visual environment & user prefs offline
+  useEffect(() => {
+    try {
+      const prefs: PersistedPrefs = {
+        theme,
+        viewDim,
+        cameraLocked,
+        showCoordinates,
+        muted: audioSettings.masterMuted,
+        audioSettings,
+        puzzleRating,
+        puzzleStreak,
+        solvedPuzzleIds,
+        masteredOpeningIds,
+        dailySolves: localDailySolves,
+      };
+      localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // ignore
+    }
+  }, [
+    theme,
+    viewDim,
+    cameraLocked,
+    showCoordinates,
+    audioSettings,
+    puzzleRating,
+    puzzleStreak,
+    solvedPuzzleIds,
+    masteredOpeningIds,
+    localDailySolves,
+  ]);
+
+  // Reconstruct live chess.js position at `viewPly`
+  const { displayedChess, displayedFen, lastMoveSquares, isViewingHistory, liveChess } = useMemo(() => {
+    const live = new Chess(startFen);
+    let lastM: Move | null = null;
+    for (let i = 0; i < sanHistory.length; i++) {
+      const m = live.move(sanHistory[i]);
+      if (i === viewPly - 1) lastM = m;
+    }
+
+    const isHist = viewPly < sanHistory.length;
+    if (!isHist) {
+      return {
+        displayedChess: live,
+        displayedFen: live.fen(),
+        lastMoveSquares: lastM ? { from: lastM.from, to: lastM.to } : null,
+        isViewingHistory: false,
+        liveChess: live,
+      };
+    }
+
+    const hist = new Chess(startFen);
+    let histLast: Move | null = null;
+    for (let i = 0; i < viewPly; i++) {
+      histLast = hist.move(sanHistory[i]);
+    }
+    return {
+      displayedChess: hist,
+      displayedFen: hist.fen(),
+      lastMoveSquares: histLast ? { from: histLast.from, to: histLast.to } : null,
+      isViewingHistory: true,
+      liveChess: live,
+    };
+  }, [startFen, sanHistory, viewPly]);
+
+  const myOnlineColor: Color | null = useMemo(() => {
+    if (config.mode !== 'online' || !activeOnlineMatch || !authUser) return null;
+    if (activeOnlineMatch.whiteUid === authUser.uid) return 'w';
+    if (activeOnlineMatch.blackUid === authUser.uid) return 'b';
+    return null;
+  }, [config.mode, activeOnlineMatch, authUser]);
+
+  const isLiveOnlineMatch =
+    config.mode === 'online' &&
+    Boolean(activeOnlineMatch) &&
+    activeOnlineMatch?.status !== 'finished';
+
+  // Apply authoritative Firestore match updates into live board state
+  useEffect(() => {
+    if (config.mode !== 'online' || !activeOnlineMatch) return;
+
+    if (activeOnlineMatch.status === 'aborted') {
+      setActiveMatchId(null);
+      setActiveOnlineMatch(null);
+      return;
+    }
+
+    const probe = new Chess();
+    if (activeOnlineMatch.pgn.trim()) {
+      try {
+        probe.loadPgn(activeOnlineMatch.pgn);
+      } catch {
+        probe.load(activeOnlineMatch.fen);
+      }
+    } else if (activeOnlineMatch.fen && activeOnlineMatch.fen !== START_FEN) {
+      probe.load(activeOnlineMatch.fen);
+    }
+
+    const nextHistory = probe.history();
+    const matchChanged = lastSyncedOnlineMatchIdRef.current !== activeOnlineMatch.matchId;
+
+    if (matchChanged) {
+      lastSyncedOnlineMatchIdRef.current = activeOnlineMatch.matchId;
+      lastSyncedOnlineMoveCountRef.current = activeOnlineMatch.moveCount;
+      setStartFen(START_FEN);
+      setSanHistory(nextHistory);
+      setViewPly(nextHistory.length);
+      setRedoStack([]);
+      setSelectedSquare(null);
+      setProgressiveHint(null);
+      setLastMoveAnim(null);
+      setConfirmAction(null);
+      setClocks({
+        w: activeOnlineMatch.whiteClockSec,
+        b: activeOnlineMatch.blackClockSec,
+      });
+
+      const mySide: Color =
+        authUser && activeOnlineMatch.blackUid === authUser.uid ? 'b' : 'w';
+      sceneRef.current?.setCameraPreset(mySide === 'b' ? 'black' : 'white');
+      setBoard2dFlipped(mySide === 'b');
+    } else if (activeOnlineMatch.moveCount !== lastSyncedOnlineMoveCountRef.current) {
+      lastSyncedOnlineMoveCountRef.current = activeOnlineMatch.moveCount;
+      setSanHistory(nextHistory);
+      setViewPly(nextHistory.length);
+      setSelectedSquare(null);
+      setConfirmAction(null);
+      setClocks({
+        w: activeOnlineMatch.whiteClockSec,
+        b: activeOnlineMatch.blackClockSec,
+      });
+
+      const verboseMoves = probe.history({ verbose: true });
+      const lastM = verboseMoves[verboseMoves.length - 1];
+      if (lastM) {
+        let castleRook: { from: Square; to: Square } | undefined;
+        if (lastM.san === 'O-O') {
+          castleRook = lastM.color === 'w' ? { from: 'h1', to: 'f1' } : { from: 'h8', to: 'f8' };
+        } else if (lastM.san === 'O-O-O') {
+          castleRook = lastM.color === 'w' ? { from: 'a1', to: 'd1' } : { from: 'a8', to: 'd8' };
+        }
+        setLastMoveAnim({
+          from: lastM.from,
+          to: lastM.to,
+          capturedColor: lastM.captured ? (lastM.color === 'w' ? 'b' : 'w') : undefined,
+          capturedType: lastM.captured,
+          castleRook,
+          isPromotion: Boolean(lastM.promotion),
+        });
+
+        if (probe.isCheck()) soundEngine.playCheck();
+        else if (lastM.promotion) soundEngine.playPromotion();
+        else if (castleRook) soundEngine.playCastle();
+        else if (lastM.captured) soundEngine.playCapture();
+        else soundEngine.playMove();
+      }
+    } else if (activeOnlineMatch.status === 'waiting') {
+      setClocks({
+        w: activeOnlineMatch.initialSeconds,
+        b: activeOnlineMatch.initialSeconds,
+      });
+    }
+
+    if (activeOnlineMatch.status === 'finished' && activeOnlineMatch.winner !== '') {
+      const over: GameOverState = {
+        winner: activeOnlineMatch.winner,
+        resultCode: activeOnlineMatch.resultCode === '*' ? '1/2-1/2' : activeOnlineMatch.resultCode,
+        reason: activeOnlineMatch.endReason || 'Match Concluded',
+      };
+      setGameOver(over);
+      if (onlineGameOverShownRef.current !== activeOnlineMatch.matchId) {
+        onlineGameOverShownRef.current = activeOnlineMatch.matchId;
+        setShowGameOverModal(true);
+        const mySide =
+          authUser && activeOnlineMatch.blackUid === authUser.uid
+            ? 'b'
+            : authUser && activeOnlineMatch.whiteUid === authUser.uid
+              ? 'w'
+              : null;
+        soundEngine.playGameOver(mySide ? activeOnlineMatch.winner === mySide : false);
+      }
+    } else {
+      setGameOver(null);
+    }
+  }, [config.mode, activeOnlineMatch, authUser]);
+
+  const activeTimeControl = useMemo(
+    () => TIME_CONTROLS.find((t) => t.id === config.timeControlId) ?? TIME_CONTROLS[0],
+    [config.timeControlId]
+  );
+
+  const opening = useMemo(() => {
+    if (startFen !== START_FEN) return null;
+    return detectOpening(sanHistory);
+  }, [startFen, sanHistory]);
+
+  // Standard formatted PGN string with metadata headers for clean clipboard sharing
+  const formattedPgn = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '.');
+    const engineLabel = `ChessNova Engine (${DIFFICULTY_PROFILES[config.difficulty].label} ${DIFFICULTY_PROFILES[config.difficulty].elo})`;
+    const whiteName =
+      config.mode === 'online' && activeOnlineMatch
+        ? activeOnlineMatch.whiteName
+        : config.mode === 'ai'
+          ? config.playerColor === 'w'
+            ? playerProfile?.displayName || 'Player'
+            : engineLabel
+          : 'White';
+    const blackName =
+      config.mode === 'online' && activeOnlineMatch
+        ? activeOnlineMatch.blackName
+        : config.mode === 'ai'
+          ? config.playerColor === 'b'
+            ? playerProfile?.displayName || 'Player'
+            : engineLabel
+          : 'Black';
+    const resultCode = gameOver?.resultCode ?? '*';
+
+    const headers: string[] = [
+      `[Event "${
+        config.mode === 'online'
+          ? 'ChessNova 3D Ranked Online'
+          : config.mode === 'opening' && activeOpening
+            ? `Opening Repertoire - ${activeOpening.name}: ${activeOpening.variation}`
+            : config.mode === 'puzzle' && activePuzzle
+              ? `${isDailyPuzzleActive ? 'Daily Tactical Puzzle' : 'Tactical Puzzle'} - ${activePuzzle.title}`
+              : 'ChessNova 3D Match'
+      }"]`,
+      '[Site "ChessNova 3D"]',
+      `[Date "${today}"]`,
+      `[White "${whiteName}"]`,
+      `[Black "${blackName}"]`,
+      `[Result "${resultCode}"]`,
+    ];
+    if (opening) {
+      headers.push(`[ECO "${opening.eco}"]`);
+      headers.push(`[Opening "${opening.name}"]`);
+    }
+    if (startFen !== START_FEN) {
+      headers.push('[SetUp "1"]');
+      headers.push(`[FEN "${startFen}"]`);
+    }
+
+    const rawMoves = liveChess.pgn({ maxWidth: 0, newline: ' ' }).trim();
+    // Strip any auto-generated headers from chess.js if custom FEN was passed
+    const movetextOnly = rawMoves
+      .replace(/\[[^\]]+\]\s*/g, '')
+      .trim();
+
+    const body = movetextOnly
+      ? movetextOnly.endsWith(resultCode)
+        ? movetextOnly
+        : `${movetextOnly} ${resultCode}`
+      : resultCode;
+
+    return `${headers.join('\n')}\n\n${body}`;
+  }, [config, activeOnlineMatch, activeOpening, isDailyPuzzleActive, playerProfile, gameOver, activePuzzle, opening, startFen, liveChess]);
+
+  const { capturedByWhite, capturedByBlack, materialDiff } = useMemo(
+    () => computeCapturedAndMaterial(displayedFen),
+    [displayedFen]
+  );
+
+  const checkSquare = useMemo(() => findKingSquareInCheck(displayedChess), [displayedChess]);
+
+  const threatOverlay = useMemo(
+    () => computeThreatOverlay(displayedFen, displayedChess.turn()),
+    [displayedFen, displayedChess]
+  );
+
+  // Legal destinations for currently selected square
+  const { legalTargets, captureTargets } = useMemo(() => {
+    if (!selectedSquare || isViewingHistory || gameOver) {
+      return { legalTargets: [] as Square[], captureTargets: [] as Square[] };
+    }
+    const moves = displayedChess.moves({ square: selectedSquare, verbose: true });
+    const quiet: Square[] = [];
+    const caps: Square[] = [];
+    for (const m of moves) {
+      if (m.captured) caps.push(m.to);
+      else quiet.push(m.to);
+    }
+    return { legalTargets: quiet, captureTargets: caps };
+  }, [selectedSquare, displayedChess, isViewingHistory, gameOver]);
+
+  // Compute active visual arrows & ghost piece for 3D and 2D boards
+  const visualArrows = useMemo<VisualArrow[]>(() => {
+    const arr: VisualArrow[] = [];
+    if (progressiveHint && progressiveHint.level >= 5) {
+      arr.push({ from: progressiveHint.from, to: progressiveHint.to, kind: 'best' });
+    } else if (showCandidateArrows && engineAnalysis) {
+      if (engineAnalysis.lines[0]) {
+        arr.push({ from: engineAnalysis.lines[0].from, to: engineAnalysis.lines[0].to, kind: 'best' });
+      }
+      if (engineAnalysis.lines[1]) {
+        arr.push({
+          from: engineAnalysis.lines[1].from,
+          to: engineAnalysis.lines[1].to,
+          kind: 'candidate',
+        });
+      }
+    }
+    if (showThreatArrow && engineAnalysis?.opponentThreat) {
+      arr.push({
+        from: engineAnalysis.opponentThreat.from,
+        to: engineAnalysis.opponentThreat.to,
+        kind: 'threat',
+      });
+    }
+    return arr;
+  }, [progressiveHint, showCandidateArrows, showThreatArrow, engineAnalysis]);
+
+  const ghostPiece = useMemo(() => {
+    if (!progressiveHint || progressiveHint.level < 5) return null;
+    return {
+      square: progressiveHint.to,
+      type: progressiveHint.pieceType,
+      color: progressiveHint.pieceColor,
+    };
+  }, [progressiveHint]);
+
+  // Save finished game to offline localStorage history
+  const recordFinishedGame = useCallback(
+    (over: GameOverState, movesArr: string[], finalFen: string, pgnText: string) => {
+      if (config.mode === 'puzzle' || config.mode === 'opening') return;
+      const openEntry = startFen === START_FEN ? detectOpening(movesArr) : null;
+      const rec: SavedGameRecord = {
+        id: `game-${Date.now()}`,
+        dateIso: new Date().toISOString(),
+        mode: config.mode,
+        difficulty: config.mode === 'ai' ? config.difficulty : undefined,
+        playerColor: config.playerColor,
+        result: over.resultCode,
+        reason: over.reason,
+        openingName: openEntry?.name ?? 'Custom Position',
+        movesCount: movesArr.length,
+        pgn: pgnText,
+        fen: finalFen,
+      };
+      setSavedGames((prev) => {
+        const next = [rec, ...prev].slice(0, 25);
+        try {
+          localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    [config, startFen]
+  );
+
+  // Auto-save ongoing offline match + visual environment (View Dimension, Board Theme & Coordinates)
+  useEffect(() => {
+    if (
+      phase !== 'playing' ||
+      config.mode === 'puzzle' ||
+      config.mode === 'online' ||
+      config.mode === 'opening'
+    ) {
+      return;
+    }
+    if (gameOver) {
+      try {
+        localStorage.removeItem(STORAGE_ACTIVE_KEY);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    const snap: PersistedActiveGame = {
+      startFen,
+      sanHistory,
+      config,
+      clocks,
+      theme,
+      viewDim,
+      showCoordinates,
+    };
+    try {
+      localStorage.setItem(STORAGE_ACTIVE_KEY, JSON.stringify(snap));
+    } catch {
+      // ignore
+    }
+  }, [phase, config, startFen, sanHistory, clocks, theme, viewDim, showCoordinates, gameOver]);
+
+  // Check game termination rules via chess.js
+  const evaluateGameEnd = useCallback(
+    (chess: Chess, updatedHistory: string[]): GameOverState | null => {
+      if (chess.isCheckmate()) {
+        const winner: Color = chess.turn() === 'w' ? 'b' : 'w';
+        const over: GameOverState = {
+          winner,
+          resultCode: winner === 'w' ? '1-0' : '0-1',
+          reason: 'Checkmate',
+        };
+        soundEngine.playGameOver(config.mode !== 'ai' || winner === config.playerColor);
+        recordFinishedGame(over, updatedHistory, chess.fen(), chess.pgn());
+        return over;
+      }
+      if (chess.isStalemate()) {
+        const over: GameOverState = { winner: 'draw', resultCode: '1/2-1/2', reason: 'Stalemate' };
+        soundEngine.playGameOver(false);
+        recordFinishedGame(over, updatedHistory, chess.fen(), chess.pgn());
+        return over;
+      }
+      if (chess.isThreefoldRepetition()) {
+        const over: GameOverState = {
+          winner: 'draw',
+          resultCode: '1/2-1/2',
+          reason: 'Threefold Repetition',
+        };
+        soundEngine.playGameOver(false);
+        recordFinishedGame(over, updatedHistory, chess.fen(), chess.pgn());
+        return over;
+      }
+      if (chess.isInsufficientMaterial()) {
+        const over: GameOverState = {
+          winner: 'draw',
+          resultCode: '1/2-1/2',
+          reason: 'Insufficient Material',
+        };
+        soundEngine.playGameOver(false);
+        recordFinishedGame(over, updatedHistory, chess.fen(), chess.pgn());
+        return over;
+      }
+      if (chess.isDraw()) {
+        const over: GameOverState = {
+          winner: 'draw',
+          resultCode: '1/2-1/2',
+          reason: '50-Move Rule Draw',
+        };
+        soundEngine.playGameOver(false);
+        recordFinishedGame(over, updatedHistory, chess.fen(), chess.pgn());
+        return over;
+      }
+      return null;
+    },
+    [config.mode, config.playerColor, recordFinishedGame]
+  );
+
+  // Apply a validated chess move (from human click, promotion, puzzle reply, online submit, or AI worker)
+  const commitMove = useCallback(
+    (from: Square, to: Square, promotion?: PieceSymbol) => {
+      // Authoritative Firestore submission for online multiplayer matches
+      if (config.mode === 'online') {
+        if (!activeOnlineMatch || activeOnlineMatch.status !== 'active' || onlineMovePending) {
+          return false;
+        }
+        setSelectedSquare(null);
+        setOnlineMovePending(true);
+        submitOnlineMove({
+          match: activeOnlineMatch,
+          from,
+          to,
+          promotion,
+          whiteClockSec: clocks.w,
+          blackClockSec: clocks.b,
+        })
+          .then((ok) => {
+            if (!ok) soundEngine.playIllegal();
+          })
+          .catch(() => {
+            soundEngine.playIllegal();
+          })
+          .finally(() => {
+            setOnlineMovePending(false);
+          });
+        return true;
+      }
+
+      const nextChess = new Chess(startFen);
+      for (const s of sanHistory) nextChess.move(s);
+
+      let applied: Move | null = null;
+      try {
+        applied = nextChess.move({ from, to, promotion });
+      } catch {
+        applied = null;
+      }
+      if (!applied) {
+        soundEngine.playIllegal();
+        return false;
+      }
+
+      // Compute castling rook coordinates for synchronized 3D animation
+      let castleRook: { from: Square; to: Square } | undefined;
+      if (applied.san === 'O-O') {
+        castleRook = applied.color === 'w' ? { from: 'h1', to: 'f1' } : { from: 'h8', to: 'f8' };
+      } else if (applied.san === 'O-O-O') {
+        castleRook = applied.color === 'w' ? { from: 'a1', to: 'd1' } : { from: 'a8', to: 'd8' };
+      }
+
+      setLastMoveAnim({
+        from: applied.from,
+        to: applied.to,
+        capturedColor: applied.captured ? (applied.color === 'w' ? 'b' : 'w') : undefined,
+        capturedType: applied.captured,
+        castleRook,
+        isPromotion: Boolean(applied.promotion),
+      });
+
+      // Audio feedback
+      if (nextChess.isCheck()) soundEngine.playCheck();
+      else if (applied.promotion) soundEngine.playPromotion();
+      else if (castleRook) soundEngine.playCastle();
+      else if (applied.captured) soundEngine.playCapture();
+      else soundEngine.playMove();
+
+      // Apply Fischer clock increment
+      if (activeTimeControl.initialSeconds > 0 && activeTimeControl.incrementSeconds > 0) {
+        setClocks((prev) => ({
+          ...prev,
+          [applied!.color]: prev[applied!.color] + activeTimeControl.incrementSeconds,
+        }));
+      }
+
+      const nextHistory = [...sanHistory, applied.san];
+      setSanHistory(nextHistory);
+      setRedoStack([]);
+      setViewPly(nextHistory.length);
+      setSelectedSquare(null);
+      setProgressiveHint(null);
+      setConfirmAction(null);
+
+      // Opening Repertoire Practice validation & automated optimal book replies
+      if (config.mode === 'opening' && activeOpening) {
+        const expectedStep = activeOpening.steps[openingStepIdx];
+        if (!expectedStep) return true;
+
+        if (applied.san === expectedStep.san) {
+          const nextIdx = openingStepIdx + 1;
+          if (nextIdx >= activeOpening.steps.length) {
+            setOpeningStepIdx(nextIdx);
+            setOpeningStatus('completed');
+            setOpeningFeedback(`Line mastered! ${expectedStep.note}`);
+            soundEngine.playGameOver(true);
+            setMasteredOpeningIds((prev) =>
+              prev.includes(activeOpening.id) ? prev : [...prev, activeOpening.id]
+            );
+          } else {
+            setOpeningStatus('correct');
+            setOpeningFeedback(expectedStep.note);
+            setOpeningStepIdx(nextIdx);
+
+            const oppStep = activeOpening.steps[nextIdx];
+            const token = ++openingTokenRef.current;
+            if (openingReplyTimerRef.current !== null) {
+              window.clearTimeout(openingReplyTimerRef.current);
+            }
+            openingReplyTimerRef.current = window.setTimeout(() => {
+              if (token !== openingTokenRef.current) return;
+              const afterReply = new Chess(startFen);
+              for (const s of nextHistory) afterReply.move(s);
+              const replyMove = afterReply.move(oppStep.san);
+              if (!replyMove) return;
+
+              let replyCastle: { from: Square; to: Square } | undefined;
+              if (replyMove.san === 'O-O') {
+                replyCastle =
+                  replyMove.color === 'w'
+                    ? { from: 'h1', to: 'f1' }
+                    : { from: 'h8', to: 'f8' };
+              } else if (replyMove.san === 'O-O-O') {
+                replyCastle =
+                  replyMove.color === 'w'
+                    ? { from: 'a1', to: 'd1' }
+                    : { from: 'a8', to: 'd8' };
+              }
+
+              if (afterReply.isCheck()) soundEngine.playCheck();
+              else if (replyCastle) soundEngine.playCastle();
+              else if (replyMove.captured) soundEngine.playCapture();
+              else soundEngine.playMove();
+
+              setLastMoveAnim({
+                from: replyMove.from,
+                to: replyMove.to,
+                capturedColor: replyMove.captured
+                  ? replyMove.color === 'w'
+                    ? 'b'
+                    : 'w'
+                  : undefined,
+                capturedType: replyMove.captured,
+                castleRook: replyCastle,
+              });
+
+              const updatedHistory = [...nextHistory, replyMove.san];
+              setSanHistory(updatedHistory);
+              setViewPly(updatedHistory.length);
+
+              const afterOppIdx = nextIdx + 1;
+              setOpeningStepIdx(afterOppIdx);
+              if (afterOppIdx >= activeOpening.steps.length) {
+                setOpeningStatus('completed');
+                setOpeningFeedback(`Line mastered! ${oppStep.note}`);
+                soundEngine.playGameOver(true);
+                setMasteredOpeningIds((prev) =>
+                  prev.includes(activeOpening.id) ? prev : [...prev, activeOpening.id]
+                );
+              } else {
+                setOpeningStatus('ready');
+                setOpeningFeedback(oppStep.note);
+              }
+            }, 460);
+          }
+        } else {
+          // Off-book move: revert cleanly and guide player back onto theory
+          setOpeningMistakes((m) => m + 1);
+          setOpeningStatus('wrong');
+          setOpeningFeedback(
+            `Off-book response (${applied.san}). Find the optimal repertoire move or tap Hint.`
+          );
+          soundEngine.playIllegal();
+          const token = ++openingTokenRef.current;
+          if (openingReplyTimerRef.current !== null) {
+            window.clearTimeout(openingReplyTimerRef.current);
+          }
+          openingReplyTimerRef.current = window.setTimeout(() => {
+            if (token !== openingTokenRef.current) return;
+            setSanHistory(sanHistory);
+            setViewPly(sanHistory.length);
+            setLastMoveAnim(null);
+          }, 460);
+        }
+        return true;
+      }
+
+      // Puzzle & Daily Tactical Challenge validation flow
+      if (config.mode === 'puzzle' && activePuzzle) {
+        const expectedUci = activePuzzle.solutionUci[puzzleStepIdx];
+        const playedUci = `${applied.from}${applied.to}${applied.promotion ?? ''}`;
+        if (playedUci === expectedUci || nextChess.isCheckmate()) {
+          const nextIdx = puzzleStepIdx + 1;
+          if (nextIdx >= activePuzzle.solutionUci.length || nextChess.isCheckmate()) {
+            setPuzzleStatus('solved');
+            soundEngine.playGameOver(true);
+            setPuzzleStreak((s) => s + 1);
+            if (!solvedPuzzleIds.includes(activePuzzle.id)) {
+              setSolvedPuzzleIds((prev) => [...prev, activePuzzle.id]);
+              setPuzzleRating((r) => r + 18);
+            }
+
+            // Record official Daily Puzzle solve time once per UTC day
+            if (isDailyPuzzleActive && !myDailySolve && !localDailySolve) {
+              const finalMs = Math.max(
+                200,
+                Math.round(performance.now() - (dailyStartMsRef.current ?? performance.now()))
+              );
+              setDailyElapsedMs(finalMs);
+              const record: LocalDailySolveRecord = {
+                dateKey: dailyDateKey,
+                puzzleId: activePuzzle.id,
+                solveTimeMs: finalMs,
+                mistakes: dailyMistakes,
+                syncedToCloud: false,
+              };
+              setLocalDailySolves((prev) => ({ ...prev, [dailyDateKey]: record }));
+
+              if (authUser && playerProfile && isOnlineNetwork) {
+                setSubmittingDailySolve(true);
+                submitDailyPuzzleSolve({
+                  profile: playerProfile,
+                  dateKey: dailyDateKey,
+                  puzzleId: activePuzzle.id,
+                  solveTimeMs: finalMs,
+                  mistakes: dailyMistakes,
+                })
+                  .then(() => {
+                    setLocalDailySolves((prev) => ({
+                      ...prev,
+                      [dailyDateKey]: { ...record, syncedToCloud: true },
+                    }));
+                  })
+                  .catch((err) => {
+                    console.error('Failed to submit daily puzzle leaderboard time:', err);
+                  })
+                  .finally(() => {
+                    setSubmittingDailySolve(false);
+                  });
+              }
+            }
+          } else {
+            // Auto-play forced opponent puzzle reply after brief pause
+            setPuzzleStepIdx(nextIdx);
+            const oppUci = activePuzzle.solutionUci[nextIdx];
+            window.setTimeout(() => {
+              const rFrom = oppUci.slice(0, 2) as Square;
+              const rTo = oppUci.slice(2, 4) as Square;
+              const rPromo = oppUci.length > 4 ? (oppUci[4] as PieceSymbol) : undefined;
+              const afterReply = new Chess(startFen);
+              for (const s of nextHistory) afterReply.move(s);
+              const replyMove = afterReply.move({ from: rFrom, to: rTo, promotion: rPromo });
+              if (replyMove) {
+                soundEngine.playMove();
+                setLastMoveAnim({ from: replyMove.from, to: replyMove.to });
+                setSanHistory([...nextHistory, replyMove.san]);
+                setViewPly(nextHistory.length + 1);
+                setPuzzleStepIdx(nextIdx + 1);
+              }
+            }, 420);
+          }
+        } else {
+          // Wrong puzzle move: briefly revert and prompt retry
+          setPuzzleStatus('wrong');
+          setPuzzleStreak(0);
+          if (isDailyPuzzleActive && !myDailySolve && !localDailySolve) {
+            setDailyMistakes((m) => m + 1);
+          }
+          soundEngine.playIllegal();
+          window.setTimeout(() => {
+            setSanHistory(sanHistory);
+            setViewPly(sanHistory.length);
+            setLastMoveAnim(null);
+          }, 420);
+        }
+        return true;
+      }
+
+      // Check standard game end conditions
+      const over = evaluateGameEnd(nextChess, nextHistory);
+      if (over) {
+        setGameOver(over);
+        setShowGameOverModal(true);
+      }
+
+      return true;
+    },
+    [
+      config.mode,
+      activeOnlineMatch,
+      onlineMovePending,
+      clocks.w,
+      clocks.b,
+      startFen,
+      sanHistory,
+      activeTimeControl,
+      activeOpening,
+      openingStepIdx,
+      activePuzzle,
+      puzzleStepIdx,
+      solvedPuzzleIds,
+      isDailyPuzzleActive,
+      myDailySolve,
+      localDailySolve,
+      dailyDateKey,
+      dailyMistakes,
+      authUser,
+      playerProfile,
+      isOnlineNetwork,
+      evaluateGameEnd,
+    ]
+  );
+
+  // Handle square interaction from 3D raycaster OR 2D board
+  const handleSquareClick = useCallback(
+    (sq: Square) => {
+      if (phase !== 'playing' || isViewingHistory || gameOver || aiThinking) return;
+      if (config.mode === 'puzzle' && puzzleStatus === 'solved') return;
+
+      // In Opening Repertoire Trainer, only allow moving on the practiced side's turn while active
+      if (config.mode === 'opening') {
+        if (
+          !activeOpening ||
+          openingStatus === 'completed' ||
+          displayedChess.turn() !== activeOpening.side
+        ) {
+          return;
+        }
+      }
+
+      // In AI mode, only allow human to move their assigned color
+      if (config.mode === 'ai' && displayedChess.turn() !== config.playerColor) return;
+
+      // In Online Ranked mode, enforce active status and player turn strictly
+      if (config.mode === 'online') {
+        if (
+          !activeOnlineMatch ||
+          activeOnlineMatch.status !== 'active' ||
+          !myOnlineColor ||
+          onlineMovePending ||
+          displayedChess.turn() !== myOnlineColor
+        ) {
+          return;
+        }
+      }
+
+      const clickedPiece = displayedChess.get(sq);
+
+      // If a square is already selected, attempt move if destination is legal
+      if (selectedSquare) {
+        if (selectedSquare === sq) {
+          setSelectedSquare(null);
+          return;
+        }
+        const legalMoves = displayedChess.moves({ square: selectedSquare, verbose: true });
+        const matching = legalMoves.filter((m) => m.to === sq);
+        if (matching.length > 0) {
+          if (matching.some((m) => m.promotion)) {
+            setPendingPromotion({
+              from: selectedSquare,
+              to: sq,
+              color: displayedChess.turn(),
+            });
+            return;
+          }
+          commitMove(selectedSquare, sq);
+          return;
+        }
+      }
+
+      // Otherwise select own piece on current turn
+      if (clickedPiece && clickedPiece.color === displayedChess.turn()) {
+        soundEngine.playSelect();
+        setSelectedSquare(sq);
+        if (puzzleStatus === 'wrong') setPuzzleStatus('solving');
+        if (openingStatus === 'wrong') setOpeningStatus('ready');
+      } else {
+        setSelectedSquare(null);
+      }
+    },
+    [
+      phase,
+      isViewingHistory,
+      gameOver,
+      aiThinking,
+      config.mode,
+      config.playerColor,
+      activeOpening,
+      openingStatus,
+      activeOnlineMatch,
+      myOnlineColor,
+      onlineMovePending,
+      displayedChess,
+      selectedSquare,
+      commitMove,
+      puzzleStatus,
+    ]
+  );
+
+  useEffect(() => {
+    onSquareClickRef.current = handleSquareClick;
+  }, [handleSquareClick]);
+
+  // Mount Three.js scene ONCE in isolated ref container
+  useEffect(() => {
+    if (!canvasMountRef.current) return;
+    const initialBoardTheme = savedActiveSnapshot?.theme ?? initialPrefs.theme;
+    const initialShowCoords =
+      savedActiveSnapshot?.showCoordinates ?? initialPrefs.showCoordinates;
+    const scene = new ChessScene3D(
+      canvasMountRef.current,
+      (sq) => onSquareClickRef.current(sq),
+      initialBoardTheme,
+      initialShowCoords
+    );
+    sceneRef.current = scene;
+    if (savedActiveSnapshot) {
+      scene.setTitleShowcase(false);
+      const sidePreset: CameraPreset =
+        savedActiveSnapshot.config.mode === 'ai' && savedActiveSnapshot.config.playerColor === 'b'
+          ? 'black'
+          : 'white';
+      scene.setCameraPreset(sidePreset);
+    }
+    return () => {
+      scene.dispose();
+      sceneRef.current = null;
+    };
+  }, [initialPrefs.theme, initialPrefs.showCoordinates, savedActiveSnapshot]);
+
+  // Sync theme to 3D scene
+  useEffect(() => {
+    sceneRef.current?.applyTheme(theme);
+  }, [theme]);
+
+  // Sync algebraic board coordinate labels to 3D scene
+  useEffect(() => {
+    sceneRef.current?.setShowCoordinates(showCoordinates);
+  }, [showCoordinates]);
+
+  // Sync Title Showcase camera mode
+  useEffect(() => {
+    sceneRef.current?.setTitleShowcase(phase === 'title');
+  }, [phase]);
+
+  // Sync camera lock
+  useEffect(() => {
+    sceneRef.current?.setCameraLocked(cameraLocked);
+  }, [cameraLocked]);
+
+  // Sync complete board visual state into 3D scene
+  useEffect(() => {
+    sceneRef.current?.syncState({
+      fen: displayedFen,
+      selectedSquare,
+      legalTargets,
+      captureTargets,
+      lastMove: lastMoveSquares,
+      checkSquare,
+      hintOriginSquare: progressiveHint && progressiveHint.level >= 2 ? progressiveHint.from : null,
+      hintTargetSquare: progressiveHint && progressiveHint.level >= 3 ? progressiveHint.to : null,
+      arrows: visualArrows,
+      ghostPiece,
+      threatOverlay,
+      showThreatMap,
+      lastMoveAnimation: lastMoveAnim,
+      capturedByWhite,
+      capturedByBlack,
+    });
+  }, [
+    displayedFen,
+    selectedSquare,
+    legalTargets,
+    captureTargets,
+    lastMoveSquares,
+    checkSquare,
+    progressiveHint,
+    visualArrows,
+    ghostPiece,
+    threatOverlay,
+    showThreatMap,
+    lastMoveAnim,
+    capturedByWhite,
+    capturedByBlack,
+  ]);
+
+  // Trigger AI Web Worker response when it's AI's turn
+  useEffect(() => {
+    if (
+      phase !== 'playing' ||
+      config.mode !== 'ai' ||
+      gameOver ||
+      isViewingHistory ||
+      displayedChess.turn() === config.playerColor
+    ) {
+      return;
+    }
+
+    const token = ++aiTurnTokenRef.current;
+    setAiThinking(true);
+    const startTs = performance.now();
+
+    engineClient
+      .getAiMove(displayedFen, config.difficulty)
+      .then((res) => {
+        if (token !== aiTurnTokenRef.current) return;
+        const elapsed = performance.now() - startTs;
+        const delay = Math.max(0, 280 - elapsed);
+        window.setTimeout(() => {
+          if (token !== aiTurnTokenRef.current) return;
+          setAiThinking(false);
+          if (res.bestMove) {
+            commitMove(res.bestMove.from, res.bestMove.to, res.bestMove.promotion);
+          }
+        }, delay);
+      })
+      .catch(() => {
+        if (token === aiTurnTokenRef.current) setAiThinking(false);
+      });
+  }, [
+    phase,
+    config.mode,
+    config.difficulty,
+    config.playerColor,
+    gameOver,
+    isViewingHistory,
+    displayedChess,
+    displayedFen,
+    commitMove,
+  ]);
+
+  // Background position evaluation for eval bar, Multi-PV, hints, and Coach (disabled during live ranked online play & official timed Daily Puzzle runs)
+  const hideEngineAssist =
+    isLiveOnlineMatch || (isOfficialDailyRun && puzzleStatus !== 'solved');
+
+  useEffect(() => {
+    if (phase !== 'playing' || gameOver || hideEngineAssist) return;
+    if (config.mode === 'ai' && displayedChess.turn() !== config.playerColor && !isViewingHistory) {
+      return;
+    }
+
+    const token = ++analysisTokenRef.current;
+    setAnalyzingPosition(true);
+
+    const timer = window.setTimeout(() => {
+      engineClient
+        .analyze(displayedFen, { depth: 3, maxTimeMs: 420, multiPv: 3, includeThreat: true })
+        .then((res) => {
+          if (token !== analysisTokenRef.current) return;
+          setEngineAnalysis(res);
+          setAnalyzingPosition(false);
+        })
+        .catch(() => {
+          if (token === analysisTokenRef.current) setAnalyzingPosition(false);
+        });
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    phase,
+    displayedFen,
+    displayedChess,
+    config.mode,
+    config.playerColor,
+    gameOver,
+    isViewingHistory,
+    hideEngineAssist,
+  ]);
+
+  // Chess Clocks tick (active during timed AI, Local, or live Online games after move 1)
+  useEffect(() => {
+    const isTimedOnline =
+      config.mode === 'online' &&
+      activeOnlineMatch?.status === 'active' &&
+      activeOnlineMatch.initialSeconds > 0;
+    const isTimedOffline =
+      (config.mode === 'ai' || config.mode === 'local') && activeTimeControl.initialSeconds > 0;
+
+    if (
+      phase !== 'playing' ||
+      gameOver ||
+      (!isTimedOffline && !isTimedOnline) ||
+      sanHistory.length === 0
+    ) {
+      return;
+    }
+
+    const turn = liveChess.turn();
+    let flagged = false;
+    const interval = window.setInterval(() => {
+      setClocks((prev) => {
+        const nextVal = Math.max(0, prev[turn] - 0.1);
+        if (nextVal <= 0 && !flagged) {
+          flagged = true;
+          const winner: Color = turn === 'w' ? 'b' : 'w';
+          if (isTimedOnline && activeOnlineMatch) {
+            finishOnlineMatch({
+              match: activeOnlineMatch,
+              winner,
+              reason: 'Time Expired',
+              whiteClockSec: turn === 'w' ? 0 : prev.w,
+              blackClockSec: turn === 'b' ? 0 : prev.b,
+            }).catch(() => {
+              // ignore duplicate timeout settlement races
+            });
+          } else {
+            const over: GameOverState = {
+              winner,
+              resultCode: winner === 'w' ? '1-0' : '0-1',
+              reason: 'Time Expired',
+            };
+            setGameOver(over);
+            setShowGameOverModal(true);
+            soundEngine.playGameOver(config.mode !== 'ai' || winner === config.playerColor);
+            recordFinishedGame(over, sanHistory, liveChess.fen(), liveChess.pgn());
+          }
+        }
+        return { ...prev, [turn]: nextVal };
+      });
+    }, 100);
+
+    return () => window.clearInterval(interval);
+  }, [
+    phase,
+    gameOver,
+    activeTimeControl.initialSeconds,
+    config.mode,
+    config.playerColor,
+    activeOnlineMatch,
+    sanHistory,
+    liveChess,
+    recordFinishedGame,
+  ]);
+
+  const clearOpeningTimer = useCallback(() => {
+    openingTokenRef.current++;
+    if (openingReplyTimerRef.current !== null) {
+      window.clearTimeout(openingReplyTimerRef.current);
+      openingReplyTimerRef.current = null;
+    }
+  }, []);
+
+  // Launch an Opening Repertoire Practice session (White or Black optimal responses)
+  const startOpeningPractice = useCallback(
+    (line: OpeningRepertoireLine) => {
+      clearOpeningTimer();
+      aiTurnTokenRef.current++;
+      setActiveMatchId(null);
+      setActiveOnlineMatch(null);
+      lastSyncedOnlineMatchIdRef.current = null;
+      lastSyncedOnlineMoveCountRef.current = -1;
+      setIsDailyPuzzleActive(false);
+      setActivePuzzle(null);
+
+      setConfig((prev) => ({
+        ...prev,
+        mode: 'opening',
+        playerColor: line.side,
+      }));
+      setPhase('playing');
+      setSetupOpen(false);
+      setShowGameOverModal(false);
+      setGameOver(null);
+      setSelectedSquare(null);
+      setProgressiveHint(null);
+      setEngineAnalysis(null);
+      setReviewReport(null);
+      setCoachMessages([]);
+      setLastMoveAnim(null);
+      setRedoStack([]);
+      setConfirmAction(null);
+      setAiThinking(false);
+
+      setActiveOpening(line);
+      setOpeningStepIdx(0);
+      setOpeningStatus('ready');
+      setOpeningMistakes(0);
+      setStartFen(START_FEN);
+      setSanHistory([]);
+      setViewPly(0);
+
+      const sidePreset: CameraPreset = line.side === 'b' ? 'black' : 'white';
+      sceneRef.current?.setCameraPreset(sidePreset);
+      setBoard2dFlipped(line.side === 'b');
+
+      if (line.side === 'b' && line.steps.length > 0) {
+        const firstStep = line.steps[0];
+        setOpeningFeedback(`Opponent opens with 1. ${firstStep.san}...`);
+        const token = ++openingTokenRef.current;
+        openingReplyTimerRef.current = window.setTimeout(() => {
+          if (token !== openingTokenRef.current) return;
+          const probe = new Chess(START_FEN);
+          const firstMove = probe.move(firstStep.san);
+          if (!firstMove) return;
+          soundEngine.playMove();
+          setLastMoveAnim({ from: firstMove.from, to: firstMove.to });
+          setSanHistory([firstMove.san]);
+          setViewPly(1);
+          setOpeningStepIdx(1);
+          setOpeningFeedback(
+            `White played 1. ${firstMove.san}. Find Black's optimal response in the ${line.name}.`
+          );
+        }, 380);
+      } else {
+        setOpeningFeedback(
+          `Your turn as White. Play the optimal opening move for the ${line.name}: ${line.variation}.`
+        );
+      }
+    },
+    [clearOpeningTimer]
+  );
+
+  const handleRestartOpeningPractice = useCallback(() => {
+    if (activeOpening) {
+      startOpeningPractice(activeOpening);
+    }
+  }, [activeOpening, startOpeningPractice]);
+
+  // Launch a new offline game with chosen configuration
+  const startMatch = useCallback(
+    (nextConfig: GameConfig, customPuzzle?: ChessPuzzle, keepDaily?: boolean) => {
+      clearOpeningTimer();
+      aiTurnTokenRef.current++;
+      setActiveMatchId(null);
+      setActiveOnlineMatch(null);
+      lastSyncedOnlineMatchIdRef.current = null;
+      lastSyncedOnlineMoveCountRef.current = -1;
+
+      if (nextConfig.mode === 'opening') {
+        startOpeningPractice(activeOpening ?? OPENING_REPERTOIRE[0]);
+        setAcademySubTab('openings');
+        setDrawerTab('academy');
+        setDrawerOpen(true);
+        return;
+      }
+
+      setActiveOpening(null);
+      setIsDailyPuzzleActive(Boolean(keepDaily && nextConfig.mode === 'puzzle'));
+      setConfig(nextConfig);
+      setPhase('playing');
+      setSetupOpen(false);
+      setShowGameOverModal(false);
+      setGameOver(null);
+      setSelectedSquare(null);
+      setProgressiveHint(null);
+      setEngineAnalysis(null);
+      setReviewReport(null);
+      setCoachMessages([]);
+      setLastMoveAnim(null);
+      setRedoStack([]);
+      setConfirmAction(null);
+      setAiThinking(false);
+
+      if (nextConfig.mode === 'puzzle') {
+        const puz = customPuzzle ?? CURATED_PUZZLES[0];
+        setActivePuzzle(puz);
+        setPuzzleStepIdx(0);
+        setPuzzleStatus('solving');
+        setStartFen(puz.fen);
+        setSanHistory([]);
+        setViewPly(0);
+        const puzTurn = new Chess(puz.fen).turn();
+        sceneRef.current?.setCameraPreset(puzTurn === 'w' ? 'white' : 'black');
+        setBoard2dFlipped(puzTurn === 'b');
+        return;
+      }
+
+      setActivePuzzle(null);
+      setStartFen(START_FEN);
+      setSanHistory([]);
+      setViewPly(0);
+
+      const tc = TIME_CONTROLS.find((t) => t.id === nextConfig.timeControlId) ?? TIME_CONTROLS[0];
+      setClocks({ w: tc.initialSeconds, b: tc.initialSeconds });
+
+      const sidePreset: CameraPreset =
+        nextConfig.mode === 'ai' && nextConfig.playerColor === 'b' ? 'black' : 'white';
+      sceneRef.current?.setCameraPreset(sidePreset);
+      setBoard2dFlipped(sidePreset === 'black');
+    },
+    [clearOpeningTimer, startOpeningPractice, activeOpening]
+  );
+
+  // Launch Today's Daily Tactical Puzzle (synchronized for all users worldwide)
+  const handleStartDailyPuzzle = useCallback(() => {
+    setDailyMistakes(0);
+    if (myDailySolve) {
+      setDailyElapsedMs(myDailySolve.solveTimeMs);
+      dailyStartMsRef.current = null;
+    } else if (localDailySolve) {
+      setDailyElapsedMs(localDailySolve.solveTimeMs);
+      dailyStartMsRef.current = null;
+    } else {
+      setDailyElapsedMs(0);
+      dailyStartMsRef.current = performance.now();
+    }
+    startMatch({ ...config, mode: 'puzzle' }, dailyPuzzle, true);
+    setDrawerOpen(false);
+  }, [config, dailyPuzzle, myDailySolve, localDailySolve, startMatch]);
+
+  // Enter or resume an online multiplayer match
+  const handleEnterOnlineMatch = useCallback(
+    (match: OnlineMatchDoc) => {
+      clearOpeningTimer();
+      aiTurnTokenRef.current++;
+      lastSyncedOnlineMatchIdRef.current = null;
+      lastSyncedOnlineMoveCountRef.current = -1;
+      onlineGameOverShownRef.current = match.status === 'finished' ? match.matchId : null;
+      const mySide: Color = authUser && match.blackUid === authUser.uid ? 'b' : 'w';
+
+      setConfig((prev) => ({
+        ...prev,
+        mode: 'online',
+        playerColor: mySide,
+        timeControlId: match.timeControlId,
+      }));
+      setPhase('playing');
+      setSetupOpen(false);
+      setActivePuzzle(null);
+      setActiveOpening(null);
+      setIsDailyPuzzleActive(false);
+      setShowGameOverModal(false);
+      setGameOver(null);
+      setSelectedSquare(null);
+      setProgressiveHint(null);
+      setEngineAnalysis(null);
+      setReviewReport(null);
+      setCoachMessages([]);
+      setLastMoveAnim(null);
+      setRedoStack([]);
+      setConfirmAction(null);
+      setAiThinking(false);
+      setActiveMatchId(match.matchId);
+      setActiveOnlineMatch(match);
+
+      sceneRef.current?.setCameraPreset(mySide === 'b' ? 'black' : 'white');
+      setBoard2dFlipped(mySide === 'b');
+
+      if (match.status === 'active') {
+        setDrawerOpen(false);
+      }
+    },
+    [authUser, clearOpeningTimer]
+  );
+
+  const handleSignInGoogle = useCallback(async () => {
+    await signInWithGoogle();
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    setActiveMatchId(null);
+    setActiveOnlineMatch(null);
+    await signOutGoogle();
+  }, []);
+
+  const handleUpdateProfile = useCallback(
+    async (displayName: string, bio: string) => {
+      if (!authUser) return;
+      await updatePlayerProfileInfo(
+        authUser.uid,
+        displayName,
+        bio,
+        playerProfile?.photoURL ?? authUser.photoURL ?? ''
+      );
+    },
+    [authUser, playerProfile]
+  );
+
+  const handleCreateOnlineMatch = useCallback(
+    async (opts: { preferredColor: 'w' | 'b' | 'random'; timeControlId: string; isPublic: boolean }) => {
+      if (!playerProfile) return;
+      const created = await createOnlineMatch({
+        profile: playerProfile,
+        preferredColor: opts.preferredColor,
+        timeControlId: opts.timeControlId,
+        isPublic: opts.isPublic,
+      });
+      handleEnterOnlineMatch(created);
+    },
+    [playerProfile, handleEnterOnlineMatch]
+  );
+
+  const handleJoinOnlineMatch = useCallback(
+    async (codeOrId: string): Promise<string | null> => {
+      if (!playerProfile) return 'Sign in with Google first to join an online match.';
+      const res = await joinOnlineMatch(codeOrId, playerProfile);
+      if (res.error) return res.error;
+      if (res.match) {
+        handleEnterOnlineMatch(res.match);
+      }
+      return null;
+    },
+    [playerProfile, handleEnterOnlineMatch]
+  );
+
+  const handleAbortWaitingMatch = useCallback(
+    async (matchId: string) => {
+      await abortWaitingMatch(matchId);
+      if (activeMatchId === matchId) {
+        setActiveMatchId(null);
+        setActiveOnlineMatch(null);
+      }
+    },
+    [activeMatchId]
+  );
+
+  const handleReplayOnlineMatch = useCallback(
+    (match: OnlineMatchDoc) => {
+      clearOpeningTimer();
+      setActiveMatchId(null);
+      setActiveOnlineMatch(null);
+      lastSyncedOnlineMatchIdRef.current = null;
+      lastSyncedOnlineMoveCountRef.current = -1;
+      try {
+        const probe = new Chess();
+        if (match.pgn.trim()) probe.loadPgn(match.pgn);
+        const history = probe.history();
+        setStartFen(START_FEN);
+        setSanHistory(history);
+        setViewPly(history.length);
+        setRedoStack([]);
+        setGameOver(null);
+        setActivePuzzle(null);
+        setActiveOpening(null);
+        setIsDailyPuzzleActive(false);
+        setConfig((prev) => ({ ...prev, mode: 'analysis' }));
+        setReviewReport(null);
+        setLastMoveAnim(null);
+        setPhase('playing');
+        setDrawerTab('moves');
+      } catch {
+        // ignore invalid pgn
+      }
+    },
+    [clearOpeningTimer]
+  );
+
+  // Clean up any pending opening reply timer on unmount
+  useEffect(() => {
+    return () => {
+      clearOpeningTimer();
+    };
+  }, [clearOpeningTimer]);
+
+  // Resume saved local game from Title Screen
+  const handleResumeSaved = useCallback(() => {
+    if (!savedActiveSnapshot) return;
+    setConfig(savedActiveSnapshot.config);
+    setStartFen(savedActiveSnapshot.startFen);
+    setSanHistory(savedActiveSnapshot.sanHistory);
+    setViewPly(savedActiveSnapshot.sanHistory.length);
+    setClocks(savedActiveSnapshot.clocks);
+    setTheme(savedActiveSnapshot.theme);
+    setViewDim(savedActiveSnapshot.viewDim);
+    setPhase('playing');
+    const sidePreset: CameraPreset =
+      savedActiveSnapshot.config.mode === 'ai' && savedActiveSnapshot.config.playerColor === 'b'
+        ? 'black'
+        : 'white';
+    sceneRef.current?.setCameraPreset(sidePreset);
+    setBoard2dFlipped(sidePreset === 'black');
+  }, [savedActiveSnapshot]);
+
+  // Progressive 5-Level Hint Trigger (disabled during live ranked online play and official Daily timed runs)
+  const handleRequestHint = useCallback(
+    async (explicitLevel?: 1 | 2 | 3 | 4 | 5) => {
+      if (
+        phase !== 'playing' ||
+        gameOver ||
+        isViewingHistory ||
+        isLiveOnlineMatch ||
+        (isOfficialDailyRun && puzzleStatus !== 'solved')
+      ) {
+        return;
+      }
+      soundEngine.playHint();
+
+      // In Opening Repertoire Trainer, ground hint directly in the optimal book response
+      if (
+        config.mode === 'opening' &&
+        activeOpening &&
+        openingStepIdx < activeOpening.steps.length
+      ) {
+        const nextLevel =
+          explicitLevel ??
+          (progressiveHint ? (Math.min(5, progressiveHint.level + 1) as 1 | 2 | 3 | 4 | 5) : 1);
+        const step = activeOpening.steps[openingStepIdx];
+        const probe = new Chess(displayedFen);
+        let m: Move | null = null;
+        try {
+          m = probe.move(step.san);
+        } catch {
+          m = null;
+        }
+        const piece = m ? displayedChess.get(m.from) : null;
+        if (m && piece) {
+          setProgressiveHint({
+            level: nextLevel,
+            zoneText: `${activeOpening.eco} ${activeOpening.name}: ${activeOpening.description}`,
+            pieceText: `Develop or activate your piece on ${m.from}.`,
+            targetSquareText: `Place the piece on ${m.to} to stay in main-line theory.`,
+            tacticalIdeaText: step.note,
+            fullMoveText: `Optimal book move: ${m.san} — ${step.note}`,
+            from: m.from,
+            to: m.to,
+            san: m.san,
+            pieceType: piece.type,
+            pieceColor: piece.color,
+            tacticTag: `${activeOpening.eco} Theory`,
+            pvSan: [m.san],
+            scoreLabel: 'Book',
+          });
+          return;
+        }
+      }
+
+      // In puzzle mode, ground hint directly in the verified puzzle solution
+      if (config.mode === 'puzzle' && activePuzzle && puzzleStepIdx < activePuzzle.solutionUci.length) {
+        const nextLevel = explicitLevel ?? (progressiveHint ? (Math.min(5, progressiveHint.level + 1) as 1 | 2 | 3 | 4 | 5) : 1);
+        const uci = activePuzzle.solutionUci[puzzleStepIdx];
+        const from = uci.slice(0, 2) as Square;
+        const to = uci.slice(2, 4) as Square;
+        const promo = uci.length > 4 ? (uci[4] as PieceSymbol) : undefined;
+        const probe = new Chess(displayedFen);
+        const m = probe.move({ from, to, promotion: promo });
+        const piece = displayedChess.get(from);
+        if (m && piece) {
+          setProgressiveHint({
+            level: nextLevel,
+            zoneText: activePuzzle.themeHint,
+            pieceText: `Focus on your piece at ${from}.`,
+            targetSquareText: `Calculate a strike toward ${to}.`,
+            tacticalIdeaText: `${activePuzzle.category}: ${activePuzzle.themeHint}`,
+            fullMoveText: activePuzzle.explanation,
+            from,
+            to,
+            san: m.san,
+            pieceType: piece.type,
+            pieceColor: piece.color,
+            tacticTag: activePuzzle.category,
+            pvSan: [m.san],
+            scoreLabel: 'Tactic',
+          });
+          return;
+        }
+      }
+
+      const nextLevel =
+        explicitLevel ??
+        (progressiveHint ? (Math.min(5, progressiveHint.level + 1) as 1 | 2 | 3 | 4 | 5) : 1);
+
+      let analysis = engineAnalysis;
+      if (!analysis || analysis.fen !== displayedFen) {
+        setAnalyzingPosition(true);
+        try {
+          analysis = await engineClient.analyze(displayedFen, {
+            depth: 3,
+            maxTimeMs: 550,
+            multiPv: 3,
+            includeThreat: true,
+          });
+          setEngineAnalysis(analysis);
+        } finally {
+          setAnalyzingPosition(false);
+        }
+      }
+
+      if (analysis) {
+        const hint = buildProgressiveHint(displayedFen, analysis, nextLevel);
+        if (hint) setProgressiveHint(hint);
+      }
+    },
+    [
+      phase,
+      gameOver,
+      isViewingHistory,
+      isLiveOnlineMatch,
+      isOfficialDailyRun,
+      puzzleStatus,
+      config.mode,
+      activeOpening,
+      openingStepIdx,
+      activePuzzle,
+      puzzleStepIdx,
+      progressiveHint,
+      displayedFen,
+      displayedChess,
+      engineAnalysis,
+    ]
+  );
+
+  // Undo & Redo (disabled during online ranked matches, opening trainer, and official daily runs)
+  const handleUndo = useCallback(() => {
+    if (
+      sanHistory.length === 0 ||
+      aiThinking ||
+      config.mode === 'online' ||
+      config.mode === 'opening' ||
+      isOfficialDailyRun
+    ) {
+      return;
+    }
+    aiTurnTokenRef.current++;
+    const pliesToUndo =
+      config.mode === 'ai' &&
+      !gameOver &&
+      liveChess.turn() === config.playerColor &&
+      sanHistory.length >= 2
+        ? 2
+        : 1;
+    const removed = sanHistory.slice(sanHistory.length - pliesToUndo);
+    const nextHist = sanHistory.slice(0, sanHistory.length - pliesToUndo);
+    setSanHistory(nextHist);
+    setRedoStack((prev) => [...removed, ...prev]);
+    setViewPly(nextHist.length);
+    setGameOver(null);
+    setShowGameOverModal(false);
+    setSelectedSquare(null);
+    setProgressiveHint(null);
+    setLastMoveAnim(null);
+    soundEngine.playSelect();
+  }, [
+    sanHistory,
+    aiThinking,
+    config.mode,
+    config.playerColor,
+    isOfficialDailyRun,
+    gameOver,
+    liveChess,
+  ]);
+
+  const handleRedo = useCallback(() => {
+    if (
+      redoStack.length === 0 ||
+      aiThinking ||
+      config.mode === 'online' ||
+      config.mode === 'opening' ||
+      isOfficialDailyRun
+    ) {
+      return;
+    }
+    const nextSan = redoStack[0];
+    const nextHist = [...sanHistory, nextSan];
+    setSanHistory(nextHist);
+    setRedoStack((prev) => prev.slice(1));
+    setViewPly(nextHist.length);
+    setSelectedSquare(null);
+    setLastMoveAnim(null);
+    soundEngine.playMove();
+  }, [redoStack, sanHistory, aiThinking, config.mode, isOfficialDailyRun]);
+
+  // Camera Cycle
+  const handleCycleCamera = useCallback(() => {
+    const nextIdx = (cameraPresetIdx + 1) % CAMERA_CYCLE.length;
+    setCameraPresetIdx(nextIdx);
+    const preset = CAMERA_CYCLE[nextIdx];
+    sceneRef.current?.setCameraPreset(preset);
+    if (preset === 'black') setBoard2dFlipped(true);
+    else if (preset === 'white') setBoard2dFlipped(false);
+  }, [cameraPresetIdx]);
+
+  // Interactive Grounded Coach Q&A
+  const handleAskCoach = useCallback(
+    async (questionId: 'best' | 'threat' | 'position' | 'tactics' | 'lastMove') => {
+      const labels: Record<typeof questionId, string> = {
+        best: 'What should I play here?',
+        threat: 'What is my opponent threatening?',
+        tactics: 'Check hanging pieces and tactics.',
+        lastMove: 'How good was the last move?',
+        position: 'Explain this position.',
+      };
+
+      let analysis = engineAnalysis;
+      if (!analysis || analysis.fen !== displayedFen) {
+        setAnalyzingPosition(true);
+        try {
+          analysis = await engineClient.analyze(displayedFen, {
+            depth: 3,
+            maxTimeMs: 550,
+            multiPv: 3,
+            includeThreat: true,
+          });
+          setEngineAnalysis(analysis);
+        } finally {
+          setAnalyzingPosition(false);
+        }
+      }
+      if (!analysis) return;
+
+      const lastSan = viewPly > 0 ? sanHistory[viewPly - 1] : null;
+      const ans = answerCoachQuestion(
+        questionId,
+        displayedFen,
+        analysis,
+        lastSan,
+        opening?.name ?? null
+      );
+
+      setCoachMessages((prev) => [
+        ...prev,
+        { id: `u-${Date.now()}`, role: 'user', text: labels[questionId] },
+        {
+          id: `c-${Date.now() + 1}`,
+          role: 'coach',
+          text: ans.text,
+          evalTag: ans.evalTag,
+          pvLine: ans.pvLine,
+        },
+      ]);
+    },
+    [engineAnalysis, displayedFen, viewPly, sanHistory, opening]
+  );
+
+  // Run Full Post-Game Review in Web Worker
+  const handleRunReview = useCallback(async () => {
+    if (sanHistory.length === 0 || reviewLoading) return;
+    setReviewLoading(true);
+    try {
+      const report = await engineClient.reviewGame(startFen, sanHistory);
+      setReviewReport(report);
+      // Update latest saved game accuracy if it matches current game
+      setSavedGames((prev) => {
+        if (prev.length === 0) return prev;
+        const copy = [...prev];
+        if (copy[0].movesCount === sanHistory.length) {
+          copy[0] = {
+            ...copy[0],
+            whiteAccuracy: report.whiteAccuracy,
+            blackAccuracy: report.blackAccuracy,
+            blundersCount: report.counts.w.Blunder + report.counts.b.Blunder,
+          };
+          try {
+            localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(copy));
+          } catch {
+            // ignore
+          }
+        }
+        return copy;
+      });
+    } finally {
+      setReviewLoading(false);
+    }
+  }, [startFen, sanHistory, reviewLoading]);
+
+  // Import FEN or PGN
+  const handleImportFenOrPgn = useCallback(
+    (raw: string): string | null => {
+      // Try FEN first
+      try {
+        const fenProbe = new Chess(raw);
+        clearOpeningTimer();
+        setStartFen(fenProbe.fen());
+        setSanHistory([]);
+        setViewPly(0);
+        setRedoStack([]);
+        setGameOver(null);
+        setConfig((prev) => ({ ...prev, mode: 'analysis' }));
+        setActivePuzzle(null);
+        setActiveOpening(null);
+        setIsDailyPuzzleActive(false);
+        setReviewReport(null);
+        setLastMoveAnim(null);
+        return null;
+      } catch {
+        // Fallback to PGN
+      }
+      try {
+        const pgnProbe = new Chess();
+        pgnProbe.loadPgn(raw);
+        const history = pgnProbe.history();
+        if (history.length === 0) return 'PGN contained no valid moves.';
+        clearOpeningTimer();
+        setStartFen(START_FEN);
+        setSanHistory(history);
+        setViewPly(history.length);
+        setRedoStack([]);
+        setGameOver(null);
+        setConfig((prev) => ({ ...prev, mode: 'analysis' }));
+        setActivePuzzle(null);
+        setActiveOpening(null);
+        setIsDailyPuzzleActive(false);
+        setReviewReport(null);
+        setLastMoveAnim(null);
+        return null;
+      } catch {
+        return 'Invalid FEN or PGN format. Please verify the notation.';
+      }
+    },
+    [clearOpeningTimer]
+  );
+
+  // Load saved local game for replay & analysis
+  const handleLoadSavedGame = useCallback(
+    (rec: SavedGameRecord) => {
+      try {
+        const probe = new Chess();
+        probe.loadPgn(rec.pgn);
+        const history = probe.history();
+        clearOpeningTimer();
+        setStartFen(START_FEN);
+        setSanHistory(history);
+        setViewPly(history.length);
+        setRedoStack([]);
+        setGameOver(null);
+        setActivePuzzle(null);
+        setActiveOpening(null);
+        setIsDailyPuzzleActive(false);
+        setConfig((prev) => ({ ...prev, mode: 'analysis' }));
+        setReviewReport(null);
+        setLastMoveAnim(null);
+        setDrawerTab('moves');
+      } catch {
+        // ignore corrupted record
+      }
+    },
+    [clearOpeningTimer]
+  );
+
+  const handleDeleteSavedGame = useCallback((id: string) => {
+    setSavedGames((prev) => {
+      const next = prev.filter((g) => g.id !== id);
+      try {
+        localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  // Global keyboard shortcuts (Enter/Space on title, H hide HUD, I hint, Z undo, F flip, Esc close)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return;
+      if (phase === 'title' && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        startMatch(config);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (pendingPromotion) setPendingPromotion(null);
+        else if (setupOpen) setSetupOpen(false);
+        else if (showGameOverModal) setShowGameOverModal(false);
+        else if (drawerOpen) setDrawerOpen(false);
+        else if (progressiveHint) setProgressiveHint(null);
+        else if (selectedSquare) setSelectedSquare(null);
+        return;
+      }
+      if (phase !== 'playing') return;
+      if (e.key === 'h' || e.key === 'H') {
+        setDockCollapsed((c) => !c);
+      } else if (e.key === 'i' || e.key === 'I') {
+        handleRequestHint();
+      } else if ((e.key === 'z' || e.key === 'Z') && !e.metaKey && !e.ctrlKey) {
+        handleUndo();
+      } else if (e.key === 'f' || e.key === 'F') {
+        handleCycleCamera();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    phase,
+    config,
+    startMatch,
+    pendingPromotion,
+    setupOpen,
+    showGameOverModal,
+    drawerOpen,
+    progressiveHint,
+    selectedSquare,
+    handleRequestHint,
+    handleUndo,
+    handleCycleCamera,
+  ]);
+
+  // Derived HUD strings
+  const evalWhitePct = useMemo(() => {
+    const best = engineAnalysis?.bestMove;
+    if (!best) return 50;
+    if (best.mateIn !== null) return best.mateIn > 0 ? 96 : 4;
+    const clamped = Math.max(-700, Math.min(700, best.scoreCp));
+    return Math.round(50 + (clamped / 700) * 44);
+  }, [engineAnalysis]);
+
+  const evalLabel = useMemo(() => {
+    const best = engineAnalysis?.bestMove;
+    if (!best) return '0.0';
+    return formatEvalScore(best.scoreCp, best.mateIn);
+  }, [engineAnalysis]);
+
+  const topColor: Color =
+    config.mode === 'online'
+      ? myOnlineColor === 'b'
+        ? 'w'
+        : 'b'
+      : config.mode === 'opening' && activeOpening
+        ? activeOpening.side === 'b'
+          ? 'w'
+          : 'b'
+        : config.mode === 'puzzle' && activePuzzle
+          ? new Chess(activePuzzle.fen).turn() === 'b'
+            ? 'w'
+            : 'b'
+          : config.mode === 'ai' && config.playerColor === 'b'
+            ? 'w'
+            : 'b';
+  const bottomColor: Color = topColor === 'w' ? 'b' : 'w';
+
+  const topName =
+    config.mode === 'online' && activeOnlineMatch
+      ? topColor === 'w'
+        ? activeOnlineMatch.whiteUid
+          ? `${activeOnlineMatch.whiteName} (${activeOnlineMatch.whiteRating})`
+          : 'Waiting for opponent...'
+        : activeOnlineMatch.blackUid
+          ? `${activeOnlineMatch.blackName} (${activeOnlineMatch.blackRating})`
+          : 'Waiting for opponent...'
+      : config.mode === 'opening' && activeOpening
+        ? `Book Opponent · ${activeOpening.eco}`
+        : config.mode === 'ai'
+          ? `Engine · ${DIFFICULTY_PROFILES[config.difficulty].label} (${DIFFICULTY_PROFILES[config.difficulty].elo})`
+          : config.mode === 'puzzle'
+            ? `${isDailyPuzzleActive ? 'Daily Puzzle' : 'Puzzle'} · ${activePuzzle?.title ?? 'Tactics'}`
+            : topColor === 'b'
+              ? 'Black Player'
+              : 'White Player';
+
+  const bottomName =
+    config.mode === 'online' && activeOnlineMatch
+      ? bottomColor === 'w'
+        ? `${activeOnlineMatch.whiteName} (${activeOnlineMatch.whiteRating})`
+        : `${activeOnlineMatch.blackName} (${activeOnlineMatch.blackRating})`
+      : config.mode === 'opening' && activeOpening
+        ? `${playerProfile?.displayName || 'You'} · ${activeOpening.side === 'w' ? 'White' : 'Black'} Repertoire`
+        : config.mode === 'ai'
+          ? `${playerProfile?.displayName || 'You'} (${bottomColor === 'w' ? 'White' : 'Black'})`
+          : config.mode === 'puzzle'
+            ? `${displayedChess.turn() === 'w' ? 'White' : 'Black'} to Move`
+            : bottomColor === 'w'
+              ? 'White Player'
+              : 'Black Player';
+
+  const turnColor = displayedChess.turn();
+  const showClocks =
+    (config.mode === 'online' && Boolean(activeOnlineMatch && activeOnlineMatch.initialSeconds > 0)) ||
+    ((config.mode === 'ai' || config.mode === 'local') && activeTimeControl.initialSeconds > 0);
+  const incomingOnlineDrawOffer =
+    config.mode === 'online' &&
+    activeOnlineMatch?.status === 'active' &&
+    Boolean(activeOnlineMatch.drawOfferBy) &&
+    Boolean(myOnlineColor) &&
+    activeOnlineMatch.drawOfferBy !== myOnlineColor;
+
+  const openInspectorTab = (tab: DrawerTab) => {
+    soundEngine.playUiClick();
+    if (drawerOpen && drawerTab === tab) {
+      setDrawerOpen(false);
+    } else {
+      setDrawerTab(tab);
+      setDrawerOpen(true);
+    }
+  };
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-[#0B0C10] text-[#F4F1EA] select-none">
+      {/* Isolated 3D WebGL Viewport Container (always mounted; zero teardown on HUD state changes) */}
+      <div
+        ref={canvasMountRef}
+        className={`absolute inset-0 w-full h-full ${viewDim === '2d' && phase === 'playing' ? 'hidden' : 'block'}`}
+      />
+
+      {/* Seamless Mid-Game 2D Board Mode */}
+      {phase === 'playing' && viewDim === '2d' && (
+        <div className="absolute inset-0 z-10 bg-[#0E1016]">
+          <Board2D
+            fen={displayedFen}
+            flipped={board2dFlipped}
+            theme={theme}
+            showCoordinates={showCoordinates}
+            selectedSquare={selectedSquare}
+            legalTargets={legalTargets}
+            captureTargets={captureTargets}
+            lastMove={lastMoveSquares}
+            checkSquare={checkSquare}
+            hintOriginSquare={progressiveHint && progressiveHint.level >= 2 ? progressiveHint.from : null}
+            hintTargetSquare={progressiveHint && progressiveHint.level >= 3 ? progressiveHint.to : null}
+            arrows={visualArrows}
+            ghostPiece={ghostPiece}
+            threatOverlay={threatOverlay}
+            showThreatMap={showThreatMap}
+            onSquareClick={handleSquareClick}
+          />
+        </div>
+      )}
+
+      {/* Title Screen Shell over Live 3D Showcase */}
+      {phase === 'title' && (
+        <TitleOverlay
+          hasSavedGame={Boolean(savedActiveSnapshot)}
+          onStartPrimary={() => startMatch(config)}
+          onResumeSaved={handleResumeSaved}
+          onQuickMode={(mode) => {
+            if (mode === 'online') {
+              setPhase('playing');
+              setDrawerTab('online');
+              setDrawerOpen(true);
+            } else if (mode === 'opening') {
+              startOpeningPractice(OPENING_REPERTOIRE[0]);
+              setAcademySubTab('openings');
+              setDrawerTab('academy');
+              setDrawerOpen(true);
+            } else if (mode === 'puzzle') {
+              handleStartDailyPuzzle();
+            } else {
+              startMatch({ ...config, mode });
+            }
+          }}
+        />
+      )}
+
+      {/* Low-Occlusion Gameplay HUD (pointer-events-none wrapper, 85%+ unobstructed central viewport) */}
+      {phase === 'playing' && (
+        <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
+          {/* TOP PERIMETER CLUSTER */}
+          <div className="flex items-start justify-between gap-3">
+            {/* Top-Left: Compact Opponent Status + Material + Clock + Slim Eval */}
+            <div className="pointer-events-auto flex flex-col gap-1.5 bg-[#101219]/92 border border-white/10 rounded-lg px-3.5 py-2.5 max-w-[340px]">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-sm border shrink-0 ${
+                        topColor === 'w'
+                          ? 'bg-[#F4EFE3] border-white/40'
+                          : 'bg-[#1F222B] border-[#D4A359]/70'
+                      }`}
+                    />
+                    <span className="text-xs font-semibold text-[#F4F1EA] truncate">{topName}</span>
+                  </div>
+                  <div className="flex items-center gap-1 mt-1 h-4">
+                    {(topColor === 'w' ? capturedByWhite : capturedByBlack).slice(0, 8).map((t, i) => (
+                      <div key={`${t}-${i}`} className="w-3.5 h-3.5 opacity-90">
+                        <ChessPieceSVG type={t} color={topColor === 'w' ? 'b' : 'w'} />
+                      </div>
+                    ))}
+                    {((topColor === 'w' && materialDiff > 0) || (topColor === 'b' && materialDiff < 0)) && (
+                      <span className="text-[11px] font-mono-tabular text-[#D4A359] ml-1">
+                        +{Math.abs(materialDiff)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {showClocks && (
+                  <div
+                    className={`px-2.5 py-1 rounded font-mono-tabular text-sm font-semibold shrink-0 ${
+                      turnColor === topColor && !gameOver
+                        ? 'bg-[#D4A359] text-[#111216]'
+                        : 'bg-[#181B24] text-[#B8B4A9]'
+                    }`}
+                  >
+                    {formatClock(clocks[topColor])}
+                  </div>
+                )}
+              </div>
+
+              {/* Slim Evaluation Bar (hidden during live ranked online play & official timed Daily runs for fair play) */}
+              {!hideEngineAssist ? (
+                <div className="flex items-center gap-2 pt-1 border-t border-white/8">
+                  <div className="flex-1 h-1.5 rounded-full bg-[#242834] overflow-hidden">
+                    <div
+                      className="h-full bg-[#EAE4D7] transition-all duration-300"
+                      style={{ width: `${evalWhitePct}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-mono-tabular text-[#C8C4BA] w-10 text-right shrink-0">
+                    {evalLabel}
+                  </span>
+                </div>
+              ) : isLiveOnlineMatch ? (
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/8 text-[11px] text-[#9C9990]">
+                  <span className="text-[#D4A359] font-medium">
+                    Ranked Online · Room {activeOnlineMatch?.roomCode}
+                  </span>
+                  <span className="font-mono-tabular">
+                    {activeOnlineMatch?.status === 'waiting'
+                      ? 'Waiting'
+                      : turnColor === myOnlineColor
+                        ? 'Your turn'
+                        : 'Opponent'}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/8 text-[11px] text-[#9C9990]">
+                  <span className="text-[#D4A359] font-medium">Daily Timed Run</span>
+                  <span className="font-mono-tabular text-[#E8C884]">
+                    {formatSolveDuration(dailyElapsedMs)}
+                  </span>
+                </div>
+              )}
+
+              {(opening || aiThinking || isViewingHistory) && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[#9C9990]">
+                  <span className="truncate">
+                    {isViewingHistory
+                      ? `Viewing move ${viewPly} of ${sanHistory.length}`
+                      : aiThinking
+                        ? 'Engine calculating...'
+                        : opening?.name}
+                  </span>
+                  {isViewingHistory && (
+                    <button
+                      type="button"
+                      onClick={() => setViewPly(sanHistory.length)}
+                      className="text-[#D4A359] hover:underline font-medium shrink-0 cursor-pointer"
+                    >
+                      Resume Live
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Top-Center: Online Waiting Room Code Banner */}
+            {config.mode === 'online' && activeOnlineMatch?.status === 'waiting' && (
+              <div className="pointer-events-auto hidden md:flex items-center gap-3 bg-[#101219]/94 border border-[#D4A359]/45 rounded-lg px-4 py-2 text-xs">
+                <span className="text-[#B8B4A9]">Waiting for opponent · Code</span>
+                <span className="font-mono-tabular font-semibold tracking-widest text-[#F4F1EA]">
+                  {activeOnlineMatch.roomCode}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(activeOnlineMatch.roomCode);
+                      setCopiedRoomCode(true);
+                      window.setTimeout(() => setCopiedRoomCode(false), 1800);
+                    } catch {
+                      // ignore clipboard errors
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/8 hover:bg-white/15 text-[#F4F1EA] cursor-pointer"
+                >
+                  {copiedRoomCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedRoomCode ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Top-Center: Opening Repertoire Practice Banner */}
+            {config.mode === 'opening' && activeOpening && (
+              <div className="pointer-events-auto hidden md:flex items-center gap-3 bg-[#101219]/94 border border-[#D4A359]/45 rounded-lg px-4 py-2 text-xs max-w-[540px]">
+                <GraduationCap className="w-4 h-4 text-[#D4A359] shrink-0" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-tabular text-[11px] font-semibold text-[#D4A359]">
+                      {activeOpening.eco}
+                    </span>
+                    <span className="font-semibold text-[#F4F1EA] truncate">
+                      {activeOpening.name}: {activeOpening.variation}
+                    </span>
+                    <span className="font-mono-tabular text-[11px] text-[#9C9990] shrink-0">
+                      {Math.min(openingStepIdx, activeOpening.steps.length)}/{activeOpening.steps.length}
+                    </span>
+                  </div>
+                  <div
+                    className={`text-[11px] truncate mt-0.5 ${
+                      openingStatus === 'wrong'
+                        ? 'text-red-400'
+                        : openingStatus === 'completed'
+                          ? 'text-emerald-400 font-medium'
+                          : 'text-[#B8B4A9]'
+                    }`}
+                  >
+                    {openingFeedback}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleRestartOpeningPractice}
+                    className="px-2 py-1 rounded bg-white/8 hover:bg-white/15 text-[#F4F1EA] cursor-pointer whitespace-nowrap"
+                  >
+                    Restart
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAcademySubTab('openings');
+                      setDrawerTab('academy');
+                      setDrawerOpen(true);
+                    }}
+                    className="px-2.5 py-1 rounded bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Lines
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Top-Center: Daily Tactical Puzzle & Curated Puzzle Banner */}
+            {config.mode === 'puzzle' && activePuzzle && (
+              <div className="pointer-events-auto hidden md:flex items-center gap-3 bg-[#101219]/94 border border-[#D4A359]/45 rounded-lg px-4 py-2 text-xs">
+                {isDailyPuzzleActive ? (
+                  <>
+                    <Flame className="w-4 h-4 text-[#D4A359] shrink-0" />
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-[#F4F1EA]">
+                        Daily · {activePuzzle.title}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono-tabular font-semibold text-[#E8C884] bg-[#181B24] border border-[#D4A359]/35 rounded px-2 py-0.5">
+                        <Clock className="w-3 h-3 text-[#D4A359]" />
+                        {formatSolveDuration(
+                          myDailySolve?.solveTimeMs ??
+                            localDailySolve?.solveTimeMs ??
+                            dailyElapsedMs
+                        )}
+                      </span>
+                    </div>
+                    {puzzleStatus === 'wrong' && (
+                      <span className="text-red-400 font-medium">Off target — try again</span>
+                    )}
+                    {(puzzleStatus === 'solved' || myDailySolve || localDailySolve) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAcademySubTab('daily');
+                          setDrawerTab('academy');
+                          setDrawerOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 text-[#0B0C10] font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        <Trophy className="w-3.5 h-3.5" />
+                        Leaderboard
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <span className="font-semibold text-[#F4F1EA]">{activePuzzle.title}</span>
+                      <span className="text-[#9C9990] mx-2">·</span>
+                      <span className="text-[#D4A359] font-mono-tabular">
+                        {activePuzzle.category} ({activePuzzle.rating})
+                      </span>
+                    </div>
+                    {puzzleStatus === 'wrong' && (
+                      <span className="text-red-400 font-medium">
+                        Not the sharpest move — try again
+                      </span>
+                    )}
+                    {puzzleStatus === 'solved' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const idx = CURATED_PUZZLES.findIndex((p) => p.id === activePuzzle.id);
+                          const next = CURATED_PUZZLES[(idx + 1) % CURATED_PUZZLES.length];
+                          startMatch({ ...config, mode: 'puzzle' }, next);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 text-[#0B0C10] font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        Solved · Next
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Top-Right: Compact View, Online Profile & Match Utilities */}
+            <div className="pointer-events-auto flex items-center gap-1.5 bg-[#101219]/92 border border-white/10 rounded-lg p-1.5">
+              <button
+                type="button"
+                onClick={() => setViewDim((d) => (d === '3d' ? '2d' : '3d'))}
+                title="Switch between 3D and 2D Board"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181B25] hover:bg-[#222634] text-xs font-medium text-[#F4F1EA] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {viewDim === '3d' ? (
+                  <>
+                    <Grid2X2 className="w-3.5 h-3.5 text-[#D4A359]" />
+                    <span>2D</span>
+                  </>
+                ) : (
+                  <>
+                    <Box className="w-3.5 h-3.5 text-[#D4A359]" />
+                    <span>3D</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openInspectorTab('online')}
+                title={
+                  authUser && playerProfile
+                    ? `${playerProfile.displayName} · ${playerProfile.rating} ELO`
+                    : 'Online Multiplayer, Rankings & Google Sign-In'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  drawerOpen && drawerTab === 'online'
+                    ? 'bg-[#D4A359]/20 text-[#E8C884] border border-[#D4A359]/45'
+                    : 'bg-[#181B25] hover:bg-[#222634] text-[#F4F1EA]'
+                }`}
+              >
+                {authUser && playerProfile ? (
+                  <>
+                    {playerProfile.photoURL ? (
+                      <img
+                        src={playerProfile.photoURL}
+                        alt={playerProfile.displayName}
+                        referrerPolicy="no-referrer"
+                        className="w-4 h-4 rounded-full object-cover"
+                      />
+                    ) : (
+                      <Globe className="w-3.5 h-3.5 text-[#D4A359]" />
+                    )}
+                    <span className="font-mono-tabular text-[#D4A359] font-semibold">
+                      {playerProfile.rating}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Globe className="w-3.5 h-3.5 text-[#D4A359]" />
+                    <span className="hidden sm:inline">Online</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = { ...audioSettings, masterMuted: !audioSettings.masterMuted };
+                  soundEngine.setSettings(next);
+                  setAudioSettings(next);
+                  if (!next.masterMuted) soundEngine.playUiClick();
+                }}
+                aria-label={audioSettings.masterMuted ? 'Unmute audio' : 'Mute audio'}
+                title={audioSettings.masterMuted ? 'Unmute audio' : 'Mute audio'}
+                className="p-1.5 rounded-md text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 transition-colors cursor-pointer"
+              >
+                {audioSettings.masterMuted ? (
+                  <VolumeX className="w-4 h-4" />
+                ) : (
+                  <Volume2 className="w-4 h-4" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openInspectorTab('settings')}
+                aria-label="Audio and studio settings"
+                title="Audio & Studio Settings"
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  drawerOpen && drawerTab === 'settings'
+                    ? 'text-[#D4A359] bg-[#D4A359]/15'
+                    : 'text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8'
+                }`}
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  setSetupOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New</span>
+              </button>
+            </div>
+          </div>
+
+          {/* BOTTOM COLLAPSIBLE DOCK + PROGRESSIVE HINT STRIP */}
+          <div className="flex flex-col items-center gap-2">
+            {/* Progressive 5-Level Hint Strip (appears right above dock without covering board) */}
+            {progressiveHint && !dockCollapsed && (
+              <div className="pointer-events-auto w-full max-w-[760px] bg-[#101219]/95 border border-[#D4A359]/45 rounded-lg px-4 py-2.5 flex items-center justify-between gap-3 shadow-xl">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-[11px] text-[#D4A359] font-medium">
+                    <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Hint Level {progressiveHint.level} / 5 · {progressiveHint.tacticTag}
+                    </span>
+                    <span className="font-mono-tabular text-emerald-400">{progressiveHint.scoreLabel}</span>
+                  </div>
+                  <p className="text-xs text-[#F4F1EA] mt-0.5 leading-snug">
+                    {progressiveHint.level === 1 && progressiveHint.zoneText}
+                    {progressiveHint.level === 2 && progressiveHint.pieceText}
+                    {progressiveHint.level === 3 && progressiveHint.targetSquareText}
+                    {progressiveHint.level === 4 && progressiveHint.tacticalIdeaText}
+                    {progressiveHint.level === 5 && progressiveHint.fullMoveText}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {progressiveHint.level < 5 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRequestHint()}
+                      className="px-2.5 py-1.5 rounded-md bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Level {progressiveHint.level + 1}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setProgressiveHint(null)}
+                    aria-label="Dismiss hint"
+                    className="p-1.5 rounded-md text-[#9C9990] hover:text-[#F4F1EA] hover:bg-white/8 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Incoming Online Draw Offer Prompt */}
+            {incomingOnlineDrawOffer && activeOnlineMatch && !dockCollapsed && (
+              <div className="pointer-events-auto flex items-center gap-3 bg-[#141720] border border-[#D4A359]/50 rounded-lg px-4 py-2 text-xs">
+                <span className="text-[#F4F1EA]">Opponent offers a draw</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    finishOnlineMatch({
+                      match: activeOnlineMatch,
+                      winner: 'draw',
+                      reason: 'Draw by Agreement',
+                      whiteClockSec: clocks.w,
+                      blackClockSec: clocks.b,
+                    }).catch(() => {});
+                  }}
+                  className="px-2.5 py-1 rounded bg-[#D4A359] text-[#111216] font-semibold cursor-pointer"
+                >
+                  Accept Draw
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateDrawOffer(activeOnlineMatch, '').catch(() => {});
+                  }}
+                  className="px-2.5 py-1 rounded bg-white/10 text-[#E6E2D8] cursor-pointer"
+                >
+                  Decline
+                </button>
+              </div>
+            )}
+
+            {/* Inline Resign / Draw Confirmation */}
+            {confirmAction && !dockCollapsed && (
+              <div className="pointer-events-auto flex items-center gap-3 bg-[#141720] border border-red-400/40 rounded-lg px-4 py-2 text-xs">
+                <span className="text-[#F4F1EA]">
+                  {confirmAction === 'resign'
+                    ? 'Resign this match?'
+                    : config.mode === 'online'
+                      ? 'Send draw offer to opponent?'
+                      : 'Agree to a draw?'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (config.mode === 'online' && activeOnlineMatch && myOnlineColor) {
+                      if (confirmAction === 'draw') {
+                        updateDrawOffer(activeOnlineMatch, myOnlineColor).catch(() => {});
+                      } else {
+                        finishOnlineMatch({
+                          match: activeOnlineMatch,
+                          winner: myOnlineColor === 'w' ? 'b' : 'w',
+                          reason: 'Resignation',
+                          whiteClockSec: clocks.w,
+                          blackClockSec: clocks.b,
+                        }).catch(() => {});
+                      }
+                      setConfirmAction(null);
+                      return;
+                    }
+                    const over: GameOverState =
+                      confirmAction === 'draw'
+                        ? { winner: 'draw', resultCode: '1/2-1/2', reason: 'Draw by Agreement' }
+                        : {
+                            winner: turnColor === 'w' ? 'b' : 'w',
+                            resultCode: turnColor === 'w' ? '0-1' : '1-0',
+                            reason: 'Resignation',
+                          };
+                    setGameOver(over);
+                    setShowGameOverModal(true);
+                    setConfirmAction(null);
+                    soundEngine.playGameOver(false);
+                    recordFinishedGame(over, sanHistory, liveChess.fen(), liveChess.pgn());
+                  }}
+                  className="px-2.5 py-1 rounded bg-red-500 text-white font-semibold cursor-pointer"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="px-2.5 py-1 rounded bg-white/10 text-[#E6E2D8] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            {/* Collapsible Zen-Mode Handle */}
+            <div className="pointer-events-auto flex flex-col items-center w-full max-w-[min(980px,96vw)]">
+              <button
+                type="button"
+                onClick={() => setDockCollapsed((c) => !c)}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-t-lg bg-[#101219]/92 border border-b-0 border-white/10 text-[11px] text-[#B8B4A9] hover:text-[#F4F1EA] transition-colors cursor-pointer"
+              >
+                {dockCollapsed ? (
+                  <>
+                    <ChevronUp className="w-3.5 h-3.5 text-[#D4A359]" />
+                    <span>Show Controls (H)</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-3.5 h-3.5 text-[#D4A359]" />
+                    <span>Hide Controls</span>
+                  </>
+                )}
+              </button>
+
+              {!dockCollapsed && (
+                <div className="w-full bg-[#101219]/95 border border-white/10 rounded-xl px-3 py-2 shadow-2xl flex flex-wrap items-center justify-between gap-2">
+                  {/* Zone A: Player Identity & Clock */}
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-sm border shrink-0 ${
+                        bottomColor === 'w'
+                          ? 'bg-[#F4EFE3] border-white/40'
+                          : 'bg-[#1F222B] border-[#D4A359]/70'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#F4F1EA] truncate">{bottomName}</div>
+                      <div className="text-[11px] text-[#9C9990] whitespace-nowrap">
+                        {gameOver
+                          ? `${gameOver.reason} (${gameOver.resultCode})`
+                          : config.mode === 'online' && activeOnlineMatch?.status === 'waiting'
+                            ? 'Waiting for opponent'
+                            : checkSquare
+                              ? `${turnColor === 'w' ? 'White' : 'Black'} in Check`
+                              : `${turnColor === 'w' ? 'White' : 'Black'} to move`}
+                      </div>
+                    </div>
+
+                    {showClocks && (
+                      <div
+                        className={`px-2.5 py-1 rounded font-mono-tabular text-sm font-semibold shrink-0 ${
+                          turnColor === bottomColor && !gameOver
+                            ? 'bg-[#D4A359] text-[#111216]'
+                            : 'bg-[#181B24] text-[#B8B4A9]'
+                        }`}
+                      >
+                        {formatClock(clocks[bottomColor])}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Zone B: Core Actions (Hint, Undo/Redo, Camera, Theme Swatches) */}
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => handleRequestHint()}
+                      disabled={
+                        Boolean(gameOver) ||
+                        isViewingHistory ||
+                        isLiveOnlineMatch ||
+                        (isOfficialDailyRun && puzzleStatus !== 'solved')
+                      }
+                      title={
+                        isLiveOnlineMatch
+                          ? 'Hints are disabled during ranked online play'
+                          : isOfficialDailyRun && puzzleStatus !== 'solved'
+                            ? 'Hints are disabled during the official timed Daily Puzzle'
+                            : config.mode === 'opening'
+                              ? 'Reveal optimal repertoire book move (I)'
+                              : 'Progressive Tactical Hint (I)'
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#D4A359]/18 hover:bg-[#D4A359]/28 border border-[#D4A359]/45 text-xs font-semibold text-[#E8C884] disabled:opacity-35 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Lightbulb className="w-3.5 h-3.5" />
+                      <span>Hint{progressiveHint ? ` L${progressiveHint.level}` : ''}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleUndo}
+                      disabled={
+                        sanHistory.length === 0 ||
+                        aiThinking ||
+                        config.mode === 'online' ||
+                        config.mode === 'opening' ||
+                        isOfficialDailyRun
+                      }
+                      title="Undo move (Z)"
+                      aria-label="Undo move"
+                      className="p-2 rounded-lg text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 disabled:opacity-30 transition-colors cursor-pointer"
+                    >
+                      <Undo2 className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleRedo}
+                      disabled={
+                        redoStack.length === 0 ||
+                        aiThinking ||
+                        config.mode === 'online' ||
+                        config.mode === 'opening' ||
+                        isOfficialDailyRun
+                      }
+                      title="Redo move"
+                      aria-label="Redo move"
+                      className="p-2 rounded-lg text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 disabled:opacity-30 transition-colors cursor-pointer"
+                    >
+                      <Redo2 className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCycleCamera}
+                      title="Cycle 3D camera angle (F)"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline capitalize">{CAMERA_CYCLE[cameraPresetIdx]}</span>
+                    </button>
+
+                    {viewDim === '3d' && (
+                      <button
+                        type="button"
+                        onClick={() => setCameraLocked((l) => !l)}
+                        title={cameraLocked ? 'Unlock camera orbit' : 'Lock camera view'}
+                        aria-label={cameraLocked ? 'Unlock camera orbit' : 'Lock camera view'}
+                        className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                          cameraLocked
+                            ? 'text-[#D4A359] bg-[#D4A359]/15'
+                            : 'text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8'
+                        }`}
+                      >
+                        {cameraLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+
+                    {/* Board Material Finish Swatches */}
+                    <div className="flex items-center gap-1 px-1.5 py-1 rounded-lg bg-[#171A24] border border-white/8 mx-0.5">
+                      {BOARD_THEMES.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setTheme(t.id)}
+                          title={t.label}
+                          aria-label={`Select ${t.label} theme`}
+                          className={`w-5 h-5 rounded-md overflow-hidden border transition-transform cursor-pointer ${
+                            theme === t.id
+                              ? 'border-[#D4A359] scale-110'
+                              : 'border-white/20 opacity-75 hover:opacity-100'
+                          }`}
+                        >
+                          <div className="w-full h-full grid grid-cols-2">
+                            <span style={{ backgroundColor: t.swatchLight }} />
+                            <span style={{ backgroundColor: t.swatchDark }} />
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+
+                    {!gameOver &&
+                      ((config.mode === 'online' && activeOnlineMatch?.status === 'active') ||
+                        ((config.mode === 'ai' || config.mode === 'local') && sanHistory.length > 0)) && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmAction('draw')}
+                            title="Offer / Agree Draw"
+                            aria-label="Offer Draw"
+                            className="p-2 rounded-lg text-[#9C9990] hover:text-[#F4F1EA] hover:bg-white/8 cursor-pointer"
+                          >
+                            <Handshake className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmAction('resign')}
+                            title="Resign Match"
+                            aria-label="Resign Match"
+                            className="p-2 rounded-lg text-[#9C9990] hover:text-red-400 hover:bg-white/8 cursor-pointer"
+                          >
+                            <Flag className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+
+                    {gameOver && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (config.mode === 'online') {
+                            setShowGameOverModal(false);
+                            setDrawerTab('online');
+                            setDrawerOpen(true);
+                          } else {
+                            startMatch(config);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#D4A359] text-[#111216] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {config.mode === 'online' ? 'Online Lobby' : 'Rematch'}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Zone C: On-Demand Studio Inspector Triggers */}
+                  <div className="flex items-center gap-1 bg-[#171A24] p-1 rounded-lg">
+                    {(
+                      [
+                        { id: 'online', label: 'Online', icon: Globe },
+                        { id: 'coach', label: 'Coach', icon: Sparkles },
+                        { id: 'moves', label: 'Moves', icon: BookOpen },
+                        { id: 'review', label: 'Review', icon: BarChart3 },
+                        { id: 'academy', label: 'Academy', icon: Puzzle },
+                      ] as const
+                    ).map((item) => {
+                      const Icon = item.icon;
+                      const isActive = drawerOpen && drawerTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => openInspectorTab(item.id)}
+                          className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                            isActive
+                              ? 'bg-[#D4A359] text-[#111216] font-semibold'
+                              : 'text-[#C8C4BA] hover:text-[#F4F1EA]'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          <span className="hidden lg:inline">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* On-Demand Studio Inspector Drawer */}
+      <InspectorDrawer
+        open={drawerOpen}
+        activeTab={drawerTab}
+        onTabChange={(tab) => {
+          soundEngine.playUiClick();
+          setDrawerTab(tab);
+        }}
+        onClose={() => {
+          soundEngine.playUiClick();
+          setDrawerOpen(false);
+        }}
+        engineAnalysis={hideEngineAssist ? null : engineAnalysis}
+        analyzingPosition={hideEngineAssist ? false : analyzingPosition}
+        progressiveHint={hideEngineAssist ? null : progressiveHint}
+        onRequestHintLevel={(lvl) => handleRequestHint(lvl)}
+        onClearHint={() => setProgressiveHint(null)}
+        showThreatMap={hideEngineAssist ? false : showThreatMap}
+        onToggleThreatMap={() => {
+          if (!hideEngineAssist) setShowThreatMap((v) => !v);
+        }}
+        showThreatArrow={hideEngineAssist ? false : showThreatArrow}
+        onToggleThreatArrow={() => {
+          if (!hideEngineAssist) setShowThreatArrow((v) => !v);
+        }}
+        showCandidateArrows={hideEngineAssist ? false : showCandidateArrows}
+        onToggleCandidateArrows={() => {
+          if (!hideEngineAssist) setShowCandidateArrows((v) => !v);
+        }}
+        coachMessages={coachMessages}
+        onAskCoach={(q) => {
+          if (!hideEngineAssist) handleAskCoach(q);
+        }}
+        sanHistory={sanHistory}
+        viewPly={viewPly}
+        onJumpToPly={(ply) => {
+          setViewPly(ply);
+          setSelectedSquare(null);
+          setLastMoveAnim(null);
+        }}
+        opening={opening}
+        currentFen={displayedFen}
+        currentPgn={formattedPgn}
+        onImportFenOrPgn={handleImportFenOrPgn}
+        reviewReport={reviewReport}
+        reviewLoading={reviewLoading}
+        onRunReview={handleRunReview}
+        puzzles={CURATED_PUZZLES}
+        activePuzzleId={activePuzzle?.id ?? null}
+        solvedPuzzleIds={solvedPuzzleIds}
+        puzzleRating={puzzleRating}
+        puzzleStreak={puzzleStreak}
+        onStartPuzzle={(puz) => {
+          startMatch({ ...config, mode: 'puzzle' }, puz);
+          setDrawerOpen(false);
+        }}
+        savedGames={savedGames}
+        onLoadSavedGame={handleLoadSavedGame}
+        onDeleteSavedGame={handleDeleteSavedGame}
+        audioSettings={audioSettings}
+        onUpdateAudioSettings={(next) => {
+          soundEngine.setSettings(next);
+          setAudioSettings(next);
+        }}
+        theme={theme}
+        onChangeTheme={(t) => {
+          soundEngine.playUiClick();
+          setTheme(t);
+        }}
+        cameraLocked={cameraLocked}
+        onToggleCameraLock={() => {
+          soundEngine.playUiClick();
+          setCameraLocked((l) => !l);
+        }}
+        showCoordinates={showCoordinates}
+        onToggleShowCoordinates={() => {
+          soundEngine.playUiClick();
+          setShowCoordinates((v) => !v);
+        }}
+        authUser={authUser}
+        authLoading={authLoading}
+        isOnlineNetwork={isOnlineNetwork}
+        playerProfile={playerProfile}
+        leaderboard={leaderboard}
+        openMatches={openMatches}
+        myOnlineMatches={myOnlineMatches}
+        activeOnlineMatch={activeOnlineMatch}
+        onSignInGoogle={handleSignInGoogle}
+        onSignOut={handleSignOut}
+        onUpdateProfile={handleUpdateProfile}
+        onCreateOnlineMatch={handleCreateOnlineMatch}
+        onJoinOnlineMatch={handleJoinOnlineMatch}
+        onOpenExistingMatch={handleEnterOnlineMatch}
+        onAbortWaitingMatch={handleAbortWaitingMatch}
+        onReplayOnlineMatch={handleReplayOnlineMatch}
+        academySubTab={academySubTab}
+        onAcademySubTabChange={setAcademySubTab}
+        dailyDateKey={dailyDateKey}
+        dailyPuzzle={dailyPuzzle}
+        isDailyPuzzleActive={isDailyPuzzleActive}
+        dailyElapsedMs={dailyElapsedMs}
+        dailyLeaderboard={dailyLeaderboard}
+        myDailySolve={myDailySolve}
+        localDailySolve={localDailySolve}
+        submittingDailySolve={submittingDailySolve}
+        onStartDailyPuzzle={handleStartDailyPuzzle}
+        onSubmitLocalDailyToCloud={handleSubmitLocalDailyToCloud}
+        repertoireLines={OPENING_REPERTOIRE}
+        activeOpening={activeOpening}
+        openingStepIdx={openingStepIdx}
+        openingStatus={openingStatus}
+        openingFeedback={openingFeedback}
+        openingMistakes={openingMistakes}
+        masteredOpeningIds={masteredOpeningIds}
+        onStartOpeningPractice={(line) => {
+          startOpeningPractice(line);
+        }}
+        onRestartOpeningPractice={handleRestartOpeningPractice}
+      />
+
+      {/* Modals */}
+      {setupOpen && (
+        <NewGameModal
+          initialConfig={config}
+          onStart={(next) => startMatch(next)}
+          onClose={() => setSetupOpen(false)}
+        />
+      )}
+
+      {pendingPromotion && (
+        <PromotionModal
+          color={pendingPromotion.color}
+          onSelect={(piece) => {
+            const p = pendingPromotion;
+            setPendingPromotion(null);
+            commitMove(p.from, p.to, piece);
+          }}
+          onCancel={() => setPendingPromotion(null)}
+        />
+      )}
+
+      {showGameOverModal && gameOver && (
+        <GameOverModal
+          gameOver={gameOver}
+          openingName={opening?.name ?? null}
+          moveCount={sanHistory.length}
+          onAnalyze={() => {
+            setShowGameOverModal(false);
+            setDrawerTab('review');
+            setDrawerOpen(true);
+            handleRunReview();
+          }}
+          onRematch={() => {
+            if (config.mode === 'online') {
+              setShowGameOverModal(false);
+              setDrawerTab('online');
+              setDrawerOpen(true);
+            } else {
+              startMatch(config);
+            }
+          }}
+          onNewSetup={() => {
+            setShowGameOverModal(false);
+            setSetupOpen(true);
+          }}
+          onClose={() => setShowGameOverModal(false)}
+        />
+      )}
+    </div>
+  );
+}

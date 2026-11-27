@@ -1,0 +1,860 @@
+import { useState } from 'react';
+import {
+  Globe,
+  Trophy,
+  User as UserIcon,
+  LogIn,
+  LogOut,
+  Plus,
+  Copy,
+  Check,
+  Swords,
+  Wifi,
+  WifiOff,
+  Flame,
+  Crown,
+  XCircle,
+  Play,
+} from 'lucide-react';
+import type { User } from 'firebase/auth';
+import { TIME_CONTROLS, type OnlineMatchDoc, type PlayerProfile } from '../types/chess';
+import { getRankTier } from '../firebase/multiplayerService';
+import { soundEngine } from '../audio/soundEngine';
+
+interface OnlineHubTabProps {
+  authUser: User | null;
+  authLoading: boolean;
+  isOnlineNetwork: boolean;
+  playerProfile: PlayerProfile | null;
+  leaderboard: PlayerProfile[];
+  openMatches: OnlineMatchDoc[];
+  myMatches: OnlineMatchDoc[];
+  activeOnlineMatch: OnlineMatchDoc | null;
+  onSignInGoogle: () => Promise<void>;
+  onSignOut: () => Promise<void>;
+  onUpdateProfile: (displayName: string, bio: string) => Promise<void>;
+  onCreateOnlineMatch: (opts: {
+    preferredColor: 'w' | 'b' | 'random';
+    timeControlId: string;
+    isPublic: boolean;
+  }) => Promise<void>;
+  onJoinOnlineMatch: (codeOrId: string) => Promise<string | null>;
+  onOpenExistingMatch: (match: OnlineMatchDoc) => void;
+  onAbortWaitingMatch: (matchId: string) => Promise<void>;
+  onReplayOnlineMatch: (match: OnlineMatchDoc) => void;
+}
+
+type SubView = 'play' | 'rankings' | 'profile';
+
+export function OnlineHubTab({
+  authUser,
+  authLoading,
+  isOnlineNetwork,
+  playerProfile,
+  leaderboard,
+  openMatches,
+  myMatches,
+  activeOnlineMatch,
+  onSignInGoogle,
+  onSignOut,
+  onUpdateProfile,
+  onCreateOnlineMatch,
+  onJoinOnlineMatch,
+  onOpenExistingMatch,
+  onAbortWaitingMatch,
+  onReplayOnlineMatch,
+}: OnlineHubTabProps) {
+  const [subView, setSubView] = useState<SubView>('play');
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState<boolean>(false);
+
+  // Create room form state
+  const [preferredColor, setPreferredColor] = useState<'w' | 'b' | 'random'>('random');
+  const [timeControlId, setTimeControlId] = useState<string>('10+0');
+  const [isPublicRoom, setIsPublicRoom] = useState<boolean>(true);
+  const [joinCode, setJoinCode] = useState<string>('');
+
+  // Profile editor state
+  const [editingProfile, setEditingProfile] = useState<boolean>(false);
+  const [draftName, setDraftName] = useState<string>(playerProfile?.displayName ?? '');
+  const [draftBio, setDraftBio] = useState<string>(playerProfile?.bio ?? '');
+
+  const handleCopyCode = async (code: string) => {
+    soundEngine.playUiClick();
+    try {
+      await navigator.clipboard?.writeText(code);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = code;
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 1800);
+  };
+
+  const handleSignIn = async () => {
+    soundEngine.playUiClick();
+    setFeedbackError(null);
+    setBusyAction('signin');
+    try {
+      await onSignInGoogle();
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCreate = async () => {
+    soundEngine.playUiClick();
+    setFeedbackError(null);
+    setBusyAction('create');
+    try {
+      await onCreateOnlineMatch({
+        preferredColor,
+        timeControlId,
+        isPublic: isPublicRoom,
+      });
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : 'Could not create match.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleJoinByCode = async (code: string) => {
+    soundEngine.playUiClick();
+    setFeedbackError(null);
+    setBusyAction('join');
+    try {
+      const err = await onJoinOnlineMatch(code);
+      if (err) setFeedbackError(err);
+      else setJoinCode('');
+    } catch (e) {
+      setFeedbackError(e instanceof Error ? e.message : 'Could not join match.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveProfile = async () => {
+    if (!draftName.trim()) return;
+    soundEngine.playUiClick();
+    setBusyAction('profile');
+    setFeedbackError(null);
+    try {
+      await onUpdateProfile(draftName.trim(), draftBio.trim());
+      setEditingProfile(false);
+    } catch (e) {
+      setFeedbackError(e instanceof Error ? e.message : 'Could not update profile.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const myRankPosition = playerProfile
+    ? leaderboard.findIndex((p) => p.uid === playerProfile.uid) + 1
+    : 0;
+
+  const totalGames = playerProfile?.gamesPlayed ?? 0;
+  const winPct = totalGames > 0 ? Math.round(((playerProfile?.wins ?? 0) / totalGames) * 100) : 0;
+  const drawPct = totalGames > 0 ? Math.round(((playerProfile?.draws ?? 0) / totalGames) * 100) : 0;
+  const lossPct = totalGames > 0 ? Math.max(0, 100 - winPct - drawPct) : 0;
+
+  const ongoingMyMatches = myMatches.filter(
+    (m) => m.status === 'active' || m.status === 'waiting'
+  );
+  const finishedMyMatches = myMatches.filter((m) => m.status === 'finished');
+
+  return (
+    <div className="space-y-4">
+      {/* Connection & Mode Summary */}
+      <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#141720] border border-white/8 text-[11px]">
+        <div className="flex items-center gap-2">
+          {isOnlineNetwork ? (
+            <Wifi className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          ) : (
+            <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          )}
+          <span className="text-[#E6E2D8] font-medium">
+            {isOnlineNetwork
+              ? authUser
+                ? 'Online · Ranked Multiplayer Active'
+                : 'Online Ready · Sign In to Play Ranked'
+              : 'Offline Mode · AI, Local 2P & Puzzles Ready'}
+          </span>
+        </div>
+      </div>
+
+      {/* Signed-Out State: Google Sign-In Gate for Online Multiplayer */}
+      {!authUser ? (
+        <section className="p-4 rounded-xl bg-[#151822] border border-[#D4A359]/30 space-y-3.5">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-[#D4A359]/15 border border-[#D4A359]/40 flex items-center justify-center shrink-0">
+              <Globe className="w-4 h-4 text-[#D4A359]" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-[#F4F1EA]">
+                Online Multiplayer &amp; Global Rankings
+              </h3>
+              <p className="text-xs text-[#9C9990] leading-relaxed">
+                Sign in with Google to challenge live opponents, track your official Elo rating,
+                win/loss record, and climb the global leaderboard. Offline AI, Pass &amp; Play,
+                and Tactical Drills remain available anytime.
+              </p>
+            </div>
+          </div>
+
+          {feedbackError && <p className="text-xs text-red-400">{feedbackError}</p>}
+
+          <button
+            type="button"
+            disabled={authLoading || busyAction === 'signin' || !isOnlineNetwork}
+            onClick={handleSignIn}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] disabled:opacity-45 text-[#111216] text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <LogIn className="w-4 h-4" />
+            <span>
+              {authLoading || busyAction === 'signin'
+                ? 'Connecting Google Account...'
+                : 'Continue with Google'}
+            </span>
+          </button>
+        </section>
+      ) : (
+        <>
+          {/* Compact Player Banner + Sub-View Tabs */}
+          {playerProfile && (
+            <div className="p-3 rounded-lg bg-[#151822] border border-white/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {playerProfile.photoURL ? (
+                  <img
+                    src={playerProfile.photoURL}
+                    alt={playerProfile.displayName}
+                    referrerPolicy="no-referrer"
+                    className="w-9 h-9 rounded-full border border-[#D4A359]/50 object-cover shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-[#242836] border border-[#D4A359]/40 flex items-center justify-center text-xs font-semibold text-[#D4A359] shrink-0">
+                    {playerProfile.displayName.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#F4F1EA] truncate">
+                    {playerProfile.displayName}
+                  </div>
+                  <div className="text-[11px] font-mono-tabular text-[#9C9990] flex items-center gap-1.5">
+                    <span className={getRankTier(playerProfile.rating).colorClass}>
+                      {getRankTier(playerProfile.rating).label}
+                    </span>
+                    <span>·</span>
+                    <span className="text-[#D4A359] font-semibold">{playerProfile.rating} Elo</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-right shrink-0">
+                <div className="text-[11px] font-mono-tabular text-[#E6E2D8]">
+                  {playerProfile.wins}W-{playerProfile.losses}L-{playerProfile.draws}D
+                </div>
+                {myRankPosition > 0 && (
+                  <div className="text-[10px] font-mono-tabular text-[#9C9990]">
+                    Rank #{myRankPosition}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Sub-Navigation */}
+          <div className="grid grid-cols-3 gap-1 bg-[#171A24] p-1 rounded-lg">
+            {(
+              [
+                { id: 'play', label: 'Multiplayer', icon: Swords },
+                { id: 'rankings', label: 'Rankings', icon: Trophy },
+                { id: 'profile', label: 'Profile', icon: UserIcon },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = subView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    setSubView(tab.id);
+                    setFeedbackError(null);
+                  }}
+                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#D4A359] text-[#111216] font-semibold'
+                      : 'text-[#B8B4A9] hover:text-[#F4F1EA]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {feedbackError && (
+            <div className="px-3 py-2 rounded-lg bg-red-500/12 border border-red-400/35 text-xs text-red-300">
+              {feedbackError}
+            </div>
+          )}
+
+          {/* SUB-VIEW 1: LIVE MULTIPLAYER LOBBY & ROOMS */}
+          {subView === 'play' && (
+            <div className="space-y-4">
+              {/* Waiting Room Invite Card if user is currently waiting */}
+              {activeOnlineMatch && activeOnlineMatch.status === 'waiting' && (
+                <section className="p-3.5 rounded-lg bg-[#191D29] border border-[#D4A359]/50 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#D4A359]">
+                      Waiting for Opponent...
+                    </span>
+                    <span className="text-[11px] font-mono-tabular text-[#9C9990]">
+                      {activeOnlineMatch.timeControlId}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 bg-[#101219] px-3 py-2 rounded-md border border-white/10">
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-[#9C9990]">
+                        Room Code
+                      </div>
+                      <div className="text-base font-mono-tabular font-bold tracking-widest text-[#F4F1EA]">
+                        {activeOnlineMatch.roomCode}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCode(activeOnlineMatch.roomCode)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-xs font-semibold cursor-pointer"
+                    >
+                      {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedCode ? 'Copied' : 'Copy Code'}</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onAbortWaitingMatch(activeOnlineMatch.matchId)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md bg-white/6 hover:bg-red-500/20 text-xs text-[#C8C4BA] hover:text-red-300 cursor-pointer"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Cancel Waiting Room</span>
+                  </button>
+                </section>
+              )}
+
+              {/* Create Online Match */}
+              <section className="p-3.5 rounded-lg bg-[#151822] border border-white/8 space-y-3">
+                <h4 className="text-xs font-semibold text-[#F4F1EA]">Create Live Match</h4>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'w', label: 'White' },
+                      { id: 'random', label: 'Random' },
+                      { id: 'b', label: 'Black' },
+                    ] as const
+                  ).map((side) => (
+                    <button
+                      key={side.id}
+                      type="button"
+                      onClick={() => setPreferredColor(side.id)}
+                      className={`py-1.5 rounded-md text-xs border transition-colors cursor-pointer ${
+                        preferredColor === side.id
+                          ? 'bg-[#D4A359]/18 border-[#D4A359] text-[#F4F1EA] font-semibold'
+                          : 'bg-[#101219] border-white/8 text-[#9C9990] hover:text-[#F4F1EA]'
+                      }`}
+                    >
+                      {side.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {TIME_CONTROLS.filter((t) =>
+                    ['untimed', '3+2', '5+0', '10+0', '15+10'].includes(t.id)
+                  ).map((tc) => (
+                    <button
+                      key={tc.id}
+                      type="button"
+                      onClick={() => setTimeControlId(tc.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-mono-tabular border cursor-pointer ${
+                        timeControlId === tc.id
+                          ? 'bg-[#D4A359] text-[#111216] border-[#D4A359] font-semibold'
+                          : 'bg-[#101219] text-[#C8C4BA] border-white/8 hover:border-white/20'
+                      }`}
+                    >
+                      {tc.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between text-xs pt-0.5">
+                  <span className="text-[#B8B4A9]">List in Public Lobby</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isPublicRoom}
+                    onClick={() => setIsPublicRoom((v) => !v)}
+                    className={`relative w-9 h-5 rounded-full transition-colors cursor-pointer ${
+                      isPublicRoom ? 'bg-[#D4A359]' : 'bg-[#2A2E3B]'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#101219] transition-transform ${
+                        isPublicRoom ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busyAction === 'create' || !playerProfile}
+                  onClick={handleCreate}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] disabled:opacity-45 text-[#111216] text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>
+                    {busyAction === 'create'
+                      ? 'Creating Room...'
+                      : isPublicRoom
+                        ? 'Create Public Match'
+                        : 'Create Private Invite Room'}
+                  </span>
+                </button>
+              </section>
+
+              {/* Join Private / Public Room by Code */}
+              <section className="space-y-2">
+                <h4 className="text-xs font-semibold text-[#F4F1EA]">Join by Room Code</h4>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={joinCode}
+                    onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                    placeholder="6-CHAR CODE"
+                    className="flex-1 rounded-lg bg-[#151822] border border-white/10 px-3 py-2 text-xs font-mono-tabular uppercase tracking-widest text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyAction === 'join' || joinCode.trim().length < 6}
+                    onClick={() => handleJoinByCode(joinCode)}
+                    className="px-3.5 py-2 rounded-lg bg-[#1E2230] hover:bg-[#282D3E] disabled:opacity-40 border border-white/10 text-xs font-semibold text-[#F4F1EA] cursor-pointer"
+                  >
+                    Join
+                  </button>
+                </div>
+              </section>
+
+              {/* Active / Waiting Matches to Resume */}
+              {ongoingMyMatches.length > 0 && (
+                <section className="space-y-2 pt-2 border-t border-white/10">
+                  <h4 className="text-xs font-semibold text-[#F4F1EA]">Your Ongoing Matches</h4>
+                  <div className="space-y-1.5">
+                    {ongoingMyMatches.map((m) => {
+                      const isCurrent = activeOnlineMatch?.matchId === m.matchId;
+                      const oppName = m.whiteUid === authUser.uid ? m.blackName : m.whiteName;
+                      return (
+                        <button
+                          key={m.matchId}
+                          type="button"
+                          onClick={() => onOpenExistingMatch(m)}
+                          className={`w-full text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                            isCurrent
+                              ? 'bg-[#D4A359]/18 border-[#D4A359]'
+                              : 'bg-[#151822] border-white/8 hover:border-white/20'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-[#F4F1EA] truncate">
+                              vs {oppName}
+                            </span>
+                            <span className="font-mono-tabular text-[11px] text-[#D4A359] shrink-0">
+                              {m.status === 'waiting' ? `Code ${m.roomCode}` : `${m.moveCount} plies`}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between text-[11px] text-[#9C9990]">
+                            <span>{m.timeControlId}</span>
+                            <span>{m.status === 'waiting' ? 'Waiting...' : 'Live Board'}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Open Public Lobby */}
+              <section className="space-y-2 pt-2 border-t border-white/10">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-semibold text-[#F4F1EA]">Open Public Lobby</h4>
+                  <span className="text-[11px] font-mono-tabular text-[#9C9990]">
+                    {openMatches.filter((m) => m.creatorUid !== authUser.uid).length} open
+                  </span>
+                </div>
+                {openMatches.filter((m) => m.creatorUid !== authUser.uid).length === 0 ? (
+                  <p className="text-xs text-[#9C9990] py-3 text-center bg-[#141720] rounded-lg border border-white/6">
+                    No open challenges right now. Create a public match or share a room code with a
+                    friend.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {openMatches
+                      .filter((m) => m.creatorUid !== authUser.uid)
+                      .map((m) => {
+                        const hostName = m.whiteUid ? m.whiteName : m.blackName;
+                        const hostRating = m.whiteUid ? m.whiteRating : m.blackRating;
+                        const joinSeat = m.blackUid === '' ? 'Black' : 'White';
+                        return (
+                          <div
+                            key={m.matchId}
+                            className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg bg-[#151822] border border-white/8"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-[#F4F1EA] truncate">
+                                {hostName}{' '}
+                                <span className="font-mono-tabular text-[#D4A359]">
+                                  ({hostRating})
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-[#9C9990] font-mono-tabular">
+                                {m.timeControlId} · Play as {joinSeat}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busyAction === 'join'}
+                              onClick={() => handleJoinByCode(m.roomCode)}
+                              className="px-3 py-1.5 rounded-md bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-xs font-semibold cursor-pointer shrink-0"
+                            >
+                              Accept
+                            </button>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* SUB-VIEW 2: GLOBAL ELO RANKINGS LEADERBOARD */}
+          {subView === 'rankings' && (
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-xs font-semibold text-[#F4F1EA]">Global Elo Leaderboard</h4>
+                  <p className="text-[11px] text-[#9C9990]">
+                    Live ratings calculated from verified online matches
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono-tabular text-[#D4A359]">
+                  {leaderboard.length} players
+                </span>
+              </div>
+
+              {leaderboard.length === 0 ? (
+                <p className="text-xs text-[#9C9990] py-6 text-center">
+                  Loading player rankings...
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {leaderboard.map((p, idx) => {
+                    const isMe = p.uid === authUser.uid;
+                    const rankNum = idx + 1;
+                    const tier = getRankTier(p.rating);
+                    const pWinPct =
+                      p.gamesPlayed > 0 ? Math.round((p.wins / p.gamesPlayed) * 100) : 0;
+                    return (
+                      <div
+                        key={p.uid}
+                        className={`flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg border ${
+                          isMe
+                            ? 'bg-[#D4A359]/14 border-[#D4A359]/60'
+                            : 'bg-[#151822] border-white/8'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`w-6 text-center font-mono-tabular text-xs font-bold shrink-0 ${
+                              rankNum === 1
+                                ? 'text-[#F6C86E]'
+                                : rankNum === 2
+                                  ? 'text-[#D6DCE6]'
+                                  : rankNum === 3
+                                    ? 'text-[#D99B66]'
+                                    : 'text-[#7D7A72]'
+                            }`}
+                          >
+                            #{rankNum}
+                          </span>
+                          {p.photoURL ? (
+                            <img
+                              src={p.photoURL}
+                              alt={p.displayName}
+                              referrerPolicy="no-referrer"
+                              className="w-7 h-7 rounded-full object-cover border border-white/15 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-7 h-7 rounded-full bg-[#242836] flex items-center justify-center text-[10px] font-semibold text-[#D4A359] shrink-0">
+                              {p.displayName.slice(0, 2).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-[#F4F1EA] truncate flex items-center gap-1">
+                              <span>{p.displayName}</span>
+                              {rankNum === 1 && <Crown className="w-3 h-3 text-[#F6C86E] shrink-0" />}
+                            </div>
+                            <div className="text-[10px] text-[#9C9990] font-mono-tabular">
+                              <span className={tier.colorClass}>{tier.label}</span> · {p.wins}W-
+                              {p.losses}L-{p.draws}D ({pWinPct}%)
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="text-sm font-mono-tabular font-bold text-[#D4A359]">
+                            {p.rating}
+                          </div>
+                          <div className="text-[10px] font-mono-tabular text-[#7D7A72]">
+                            Peak {p.peakRating}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* SUB-VIEW 3: PLAYER PROFILE, WIN/LOSS CALCULATION & ONLINE HISTORY */}
+          {subView === 'profile' && playerProfile && (
+            <div className="space-y-4">
+              {/* Career Rating & Win/Loss/Draw Breakdown */}
+              <section className="p-3.5 rounded-lg bg-[#151822] border border-white/10 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] text-[#9C9990]">Official Online Rating</div>
+                    <div className="flex items-baseline gap-2 mt-0.5">
+                      <span className="text-2xl font-mono-tabular font-bold text-[#D4A359]">
+                        {playerProfile.rating}
+                      </span>
+                      <span className={`text-xs font-semibold ${getRankTier(playerProfile.rating).colorClass}`}>
+                        {getRankTier(playerProfile.rating).label}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[11px] text-[#9C9990]">Peak · Global Rank</div>
+                    <div className="text-xs font-mono-tabular text-[#F4F1EA] mt-1">
+                      {playerProfile.peakRating} · {myRankPosition > 0 ? `#${myRankPosition}` : 'Unranked'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Win / Draw / Loss Ratio Bar */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+                    <span className="text-emerald-400">Wins {playerProfile.wins} ({winPct}%)</span>
+                    <span className="text-[#B8B4A9]">Draws {playerProfile.draws}</span>
+                    <span className="text-rose-400">Losses {playerProfile.losses}</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-[#242836] overflow-hidden flex">
+                    {totalGames > 0 ? (
+                      <>
+                        <div className="bg-emerald-500 h-full" style={{ width: `${winPct}%` }} />
+                        <div className="bg-[#9C9990] h-full" style={{ width: `${drawPct}%` }} />
+                        <div className="bg-rose-500 h-full" style={{ width: `${lossPct}%` }} />
+                      </>
+                    ) : (
+                      <div className="bg-[#2E3342] h-full w-full" />
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                  <div className="p-2 rounded-md bg-[#101219] border border-white/6">
+                    <div className="text-[10px] text-[#9C9990]">Matches</div>
+                    <div className="text-sm font-mono-tabular font-semibold text-[#F4F1EA]">
+                      {playerProfile.gamesPlayed}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-md bg-[#101219] border border-white/6">
+                    <div className="text-[10px] text-[#9C9990] inline-flex items-center gap-1">
+                      <Flame className="w-3 h-3 text-amber-400" />
+                      Streak
+                    </div>
+                    <div className="text-sm font-mono-tabular font-semibold text-[#F4F1EA]">
+                      {playerProfile.winStreak}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-md bg-[#101219] border border-white/6">
+                    <div className="text-[10px] text-[#9C9990]">Best Streak</div>
+                    <div className="text-sm font-mono-tabular font-semibold text-[#D4A359]">
+                      {playerProfile.bestStreak}
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Editable Display Name & Bio */}
+              <section className="p-3.5 rounded-lg bg-[#151822] border border-white/8 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-semibold text-[#F4F1EA]">Player Identity</h4>
+                  {!editingProfile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftName(playerProfile.displayName);
+                        setDraftBio(playerProfile.bio);
+                        setEditingProfile(true);
+                      }}
+                      className="text-[11px] text-[#D4A359] hover:underline cursor-pointer"
+                    >
+                      Edit Profile
+                    </button>
+                  )}
+                </div>
+
+                {editingProfile ? (
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      maxLength={48}
+                      value={draftName}
+                      onChange={(e) => setDraftName(e.target.value)}
+                      placeholder="Display name"
+                      className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-1.5 text-xs text-[#F4F1EA] focus:outline-none focus:border-[#D4A359]"
+                    />
+                    <textarea
+                      rows={2}
+                      maxLength={160}
+                      value={draftBio}
+                      onChange={(e) => setDraftBio(e.target.value)}
+                      placeholder="Short player bio or club tagline..."
+                      className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-1.5 text-xs text-[#F4F1EA] focus:outline-none focus:border-[#D4A359]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAction === 'profile'}
+                        onClick={handleSaveProfile}
+                        className="flex-1 py-1.5 rounded-md bg-[#D4A359] text-[#111216] text-xs font-semibold cursor-pointer"
+                      >
+                        {busyAction === 'profile' ? 'Saving...' : 'Save Changes'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingProfile(false)}
+                        className="px-3 py-1.5 rounded-md bg-white/8 text-xs text-[#C8C4BA] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1 text-xs">
+                    <div className="text-[#E6E2D8] font-medium">{playerProfile.displayName}</div>
+                    <p className="text-[#9C9990] leading-relaxed">
+                      {playerProfile.bio || 'No bio set yet.'}
+                    </p>
+                    {authUser.email && (
+                      <div className="text-[11px] text-[#7D7A72] pt-1">
+                        Private Account: {authUser.email}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* Recent Online Match History */}
+              <section className="space-y-2 pt-2 border-t border-white/10">
+                <h4 className="text-xs font-semibold text-[#F4F1EA]">Recent Online Matches</h4>
+                {finishedMyMatches.length === 0 ? (
+                  <p className="text-xs text-[#9C9990]">
+                    Completed online matches appear here with Elo deltas and full board replay.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {finishedMyMatches.slice(0, 12).map((m) => {
+                      const isWhite = m.whiteUid === authUser.uid;
+                      const oppName = isWhite ? m.blackName : m.whiteName;
+                      const myDelta = isWhite ? m.whiteEloDelta : m.blackEloDelta;
+                      const outcome =
+                        m.winner === 'draw'
+                          ? 'Draw'
+                          : (isWhite && m.winner === 'w') || (!isWhite && m.winner === 'b')
+                            ? 'Win'
+                            : 'Loss';
+                      const outcomeColor =
+                        outcome === 'Win'
+                          ? 'text-emerald-400'
+                          : outcome === 'Loss'
+                            ? 'text-rose-400'
+                            : 'text-[#B8B4A9]';
+
+                      return (
+                        <div
+                          key={m.matchId}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#151822] border border-white/8"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className={`font-semibold ${outcomeColor}`}>{outcome}</span>
+                              <span className="text-[#F4F1EA] truncate">vs {oppName}</span>
+                            </div>
+                            <div className="text-[11px] text-[#9C9990] font-mono-tabular">
+                              {m.endReason} · {myDelta >= 0 ? `+${myDelta}` : myDelta} Elo
+                            </div>
+                          </div>
+                          {m.pgn && (
+                            <button
+                              type="button"
+                              onClick={() => onReplayOnlineMatch(m)}
+                              title="Replay match on board"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1E2230] hover:bg-[#2A3042] text-[11px] text-[#E6E2D8] cursor-pointer shrink-0"
+                            >
+                              <Play className="w-2.5 h-2.5 text-[#D4A359]" />
+                              <span>Replay</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* Sign Out */}
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  void onSignOut();
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-lg bg-[#1A1D27] hover:bg-red-500/15 border border-white/10 text-xs text-[#C8C4BA] hover:text-red-300 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out (Switch to Offline Mode)</span>
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
