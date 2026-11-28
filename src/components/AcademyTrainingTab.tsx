@@ -23,7 +23,7 @@ import type {
   OpeningRepertoireLine,
   SavedGameRecord,
 } from '../types/chess';
-import { formatSolveDuration } from '../data/puzzles';
+import { formatSolveDuration, getPuzzleDifficulty } from '../data/puzzles';
 
 export type AcademySubTab = 'daily' | 'openings' | 'puzzles';
 
@@ -112,6 +112,7 @@ export function AcademyTrainingTab({
   const solvedToday = Boolean(myDailySolve || localDailySolve);
   const mySolveTimeMs = myDailySolve?.solveTimeMs ?? localDailySolve?.solveTimeMs ?? null;
   const myMistakes = myDailySolve?.mistakes ?? localDailySolve?.mistakes ?? 0;
+  const dailyDifficulty = getPuzzleDifficulty(dailyPuzzle);
 
   const myDailyRank = useMemo(() => {
     if (!authUser) return null;
@@ -197,13 +198,22 @@ export function AcademyTrainingTab({
           {/* Today's Daily Puzzle Card */}
           <section className="p-3.5 rounded-lg bg-[#151822] border border-[#D4A359]/35 space-y-3">
             <div className="flex items-start justify-between gap-2">
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-[11px] font-mono-tabular text-[#D4A359] uppercase tracking-wider">
-                  <Flame className="w-3.5 h-3.5" />
+                  <Flame className="w-3.5 h-3.5 shrink-0" />
                   <span>Daily Challenge · {dailyDateKey} UTC</span>
                 </div>
-                <h3 className="text-sm font-semibold text-[#F4F1EA] mt-1">{dailyPuzzle.title}</h3>
-                <p className="text-[11px] text-[#9C9990] mt-0.5">
+                <div className="flex items-center flex-wrap gap-2 mt-1">
+                  <h3 className="text-sm font-semibold text-[#F4F1EA]">{dailyPuzzle.title}</h3>
+                  <span
+                    aria-label={`Difficulty: ${dailyDifficulty.level}`}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide shrink-0 ${dailyDifficulty.badgeClass}`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${dailyDifficulty.dotClass}`} />
+                    <span>Difficulty: {dailyDifficulty.level}</span>
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#9C9990] mt-1">
                   {dailyPuzzle.category} · Est. {dailyPuzzle.rating} · Same puzzle for all players today
                 </p>
               </div>
@@ -672,6 +682,7 @@ export function AcademyTrainingTab({
             {filteredPuzzles.map((puz) => {
               const solved = solvedPuzzleIds.includes(puz.id);
               const active = activePuzzleId === puz.id && !isDailyPuzzleActive;
+              const diff = getPuzzleDifficulty(puz);
               return (
                 <button
                   key={puz.id}
@@ -684,10 +695,17 @@ export function AcademyTrainingTab({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-[#F4F1EA]">{puz.title}</span>
-                    <span className="text-[11px] font-mono-tabular text-[#D4A359] shrink-0">
-                      {puz.rating}
-                    </span>
+                    <span className="text-xs font-medium text-[#F4F1EA] truncate">{puz.title}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase tracking-wide ${diff.badgeClass}`}
+                      >
+                        {diff.level}
+                      </span>
+                      <span className="text-[11px] font-mono-tabular text-[#D4A359]">
+                        {puz.rating}
+                      </span>
+                    </div>
                   </div>
                   <div className="mt-1 flex items-center justify-between text-[11px] text-[#9C9990]">
                     <span>{puz.category}</span>

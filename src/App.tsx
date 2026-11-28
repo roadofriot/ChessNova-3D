@@ -72,10 +72,12 @@ import {
 } from './engine/tacticsAnalyzer';
 import { detectOpening } from './data/openings';
 import { OPENING_REPERTOIRE } from './data/openingRepertoire';
+import { normalizeSolvedDateKeys } from './utils/puzzleStreak';
 import {
   CURATED_PUZZLES,
   formatSolveDuration,
   getDailyPuzzleForDate,
+  getPuzzleDifficulty,
   getUtcDateKey,
 } from './data/puzzles';
 import { soundEngine } from './audio/soundEngine';
@@ -125,11 +127,13 @@ interface PersistedPrefs {
   viewDim: ViewDimension;
   cameraLocked: boolean;
   showCoordinates: boolean;
+  animateMoves: boolean;
   muted?: boolean;
   audioSettings: AudioSettings;
   puzzleRating: number;
   puzzleStreak: number;
   solvedPuzzleIds: string[];
+  puzzleSolvedDates: string[];
   masteredOpeningIds: string[];
   dailySolves: Record<string, LocalDailySolveRecord>;
 }
@@ -173,6 +177,14 @@ function loadPrefs(): PersistedPrefs {
           typeof savedAudio?.masterMuted === 'boolean'
             ? savedAudio.masterMuted
             : Boolean(parsed.muted),
+        masterVolume: clampUnit(
+          savedAudio?.masterVolume,
+          DEFAULT_AUDIO_SETTINGS.masterVolume
+        ),
+        soundEffectsVolume: clampUnit(
+          savedAudio?.soundEffectsVolume,
+          DEFAULT_AUDIO_SETTINGS.soundEffectsVolume
+        ),
         uiClicks:
           typeof savedAudio?.uiClicks === 'boolean'
             ? savedAudio.uiClicks
@@ -189,22 +201,29 @@ function loadPrefs(): PersistedPrefs {
         captureVolume: clampUnit(savedAudio?.captureVolume, DEFAULT_AUDIO_SETTINGS.captureVolume),
         checkVolume: clampUnit(savedAudio?.checkVolume, DEFAULT_AUDIO_SETTINGS.checkVolume),
       };
+      const dailySolves =
+        parsed.dailySolves && typeof parsed.dailySolves === 'object' ? parsed.dailySolves : {};
+      const puzzleSolvedDates = normalizeSolvedDateKeys([
+        ...(Array.isArray(parsed.puzzleSolvedDates) ? parsed.puzzleSolvedDates : []),
+        ...Object.keys(dailySolves),
+      ]);
       return {
         theme: normalizeTheme(parsed.theme),
         viewDim: normalizeViewDim(parsed.viewDim),
         cameraLocked: Boolean(parsed.cameraLocked),
         showCoordinates:
           typeof parsed.showCoordinates === 'boolean' ? parsed.showCoordinates : true,
+        animateMoves: typeof parsed.animateMoves === 'boolean' ? parsed.animateMoves : true,
         muted: audioSettings.masterMuted,
         audioSettings,
         puzzleRating: parsed.puzzleRating ?? 1000,
         puzzleStreak: parsed.puzzleStreak ?? 0,
         solvedPuzzleIds: Array.isArray(parsed.solvedPuzzleIds) ? parsed.solvedPuzzleIds : [],
+        puzzleSolvedDates,
         masteredOpeningIds: Array.isArray(parsed.masteredOpeningIds)
           ? parsed.masteredOpeningIds
           : [],
-        dailySolves:
-          parsed.dailySolves && typeof parsed.dailySolves === 'object' ? parsed.dailySolves : {},
+        dailySolves,
       };
     }
   } catch {
@@ -215,11 +234,13 @@ function loadPrefs(): PersistedPrefs {
     viewDim: '3d',
     cameraLocked: false,
     showCoordinates: true,
+    animateMoves: true,
     muted: false,
     audioSettings: { ...DEFAULT_AUDIO_SETTINGS },
     puzzleRating: 1000,
     puzzleStreak: 0,
     solvedPuzzleIds: [],
+    puzzleSolvedDates: [],
     masteredOpeningIds: [],
     dailySolves: {},
   };
@@ -347,8 +368,10 @@ export default function App() {
   const [showCoordinates, setShowCoordinates] = useState<boolean>(
     savedActiveSnapshot?.showCoordinates ?? initialPrefs.showCoordinates
   );
+  const [animateMoves, setAnimateMoves] = useState<boolean>(initialPrefs.animateMoves);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(initialPrefs.audioSettings);
-  const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
+  const [controlsOpen, setControlsOpen] = useState<boolean>(false);
+  const [showGestureTip, setShowGestureTip] = useState<boolean>(false);
   const [cameraPresetIdx, setCameraPresetIdx] = useState<number>(0);
   const [cameraLocked, setCameraLocked] = useState<boolean>(initialPrefs.cameraLocked);
   const [board2dFlipped, setBoard2dFlipped] = useState<boolean>(
@@ -430,6 +453,9 @@ export default function App() {
   const [puzzleRating, setPuzzleRating] = useState<number>(initialPrefs.puzzleRating);
   const [puzzleStreak, setPuzzleStreak] = useState<number>(initialPrefs.puzzleStreak);
   const [solvedPuzzleIds, setSolvedPuzzleIds] = useState<string[]>(initialPrefs.solvedPuzzleIds);
+  const [puzzleSolvedDates, setPuzzleSolvedDates] = useState<string[]>(
+    initialPrefs.puzzleSolvedDates
+  );
   const [savedGames, setSavedGames] = useState<SavedGameRecord[]>(() => loadSavedHistory());
 
   // Opening Repertoire Practice State
@@ -463,6 +489,9 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<ChessScene3D | null>(null);
   const onSquareClickRef = useRef<(sq: Square) => void>(() => {});
+  const onBackgroundDoubleTapRef = useRef<() => void>(() => {});
+  const gestureTipShownRef = useRef<boolean>(false);
+  const lastMicroStripTapRef = useRef<number>(0);
   const aiTurnTokenRef = useRef<number>(0);
   const analysisTokenRef = useRef<number>(0);
   const dailyStartMsRef = useRef<number | null>(null);
@@ -733,11 +762,13 @@ export default function App() {
         viewDim,
         cameraLocked,
         showCoordinates,
+        animateMoves,
         muted: audioSettings.masterMuted,
         audioSettings,
         puzzleRating,
         puzzleStreak,
         solvedPuzzleIds,
+        puzzleSolvedDates,
         masteredOpeningIds,
         dailySolves: localDailySolves,
       };
@@ -750,13 +781,25 @@ export default function App() {
     viewDim,
     cameraLocked,
     showCoordinates,
+    animateMoves,
     audioSettings,
     puzzleRating,
     puzzleStreak,
     solvedPuzzleIds,
+    puzzleSolvedDates,
     masteredOpeningIds,
     localDailySolves,
   ]);
+
+  const allPuzzleSolvedDates = useMemo(
+    () =>
+      normalizeSolvedDateKeys([
+        ...puzzleSolvedDates,
+        ...Object.keys(localDailySolves),
+        ...(myDailySolve ? [dailyDateKey] : []),
+      ]),
+    [puzzleSolvedDates, localDailySolves, myDailySolve, dailyDateKey]
+  );
 
   // Reconstruct live chess.js position at `viewPly`
   const { displayedChess, displayedFen, lastMoveSquares, isViewingHistory, liveChess } = useMemo(() => {
@@ -1365,6 +1408,9 @@ export default function App() {
             setPuzzleStatus('solved');
             soundEngine.playGameOver(true);
             setPuzzleStreak((s) => s + 1);
+            setPuzzleSolvedDates((prev) =>
+              prev.includes(dailyDateKey) ? prev : [...prev, dailyDateKey]
+            );
             if (!solvedPuzzleIds.includes(activePuzzle.id)) {
               setSolvedPuzzleIds((prev) => [...prev, activePuzzle.id]);
               setPuzzleRating((r) => r + 18);
@@ -1485,6 +1531,8 @@ export default function App() {
   const handleSquareClick = useCallback(
     (sq: Square) => {
       if (phase !== 'playing' || isViewingHistory || gameOver || aiThinking) return;
+      // Automatically tuck controls away the moment the user interacts with the board
+      if (controlsOpen) setControlsOpen(false);
       if (config.mode === 'puzzle' && puzzleStatus === 'solved') return;
 
       // In Opening Repertoire Trainer, only allow moving on the practiced side's turn while active
@@ -1553,6 +1601,7 @@ export default function App() {
       isViewingHistory,
       gameOver,
       aiThinking,
+      controlsOpen,
       config.mode,
       config.playerColor,
       activeOpening,
@@ -1567,9 +1616,39 @@ export default function App() {
     ]
   );
 
+  const handleToggleControlsPopup = useCallback(() => {
+    if (phase !== 'playing' || setupOpen || pendingPromotion || showGameOverModal) return;
+    soundEngine.playUiClick();
+    setControlsOpen((prev) => !prev);
+    setShowGestureTip(false);
+  }, [phase, setupOpen, pendingPromotion, showGameOverModal]);
+
+  const handleMicroStripTap = useCallback(() => {
+    const now = performance.now();
+    if (now - lastMicroStripTapRef.current < 340) {
+      lastMicroStripTapRef.current = 0;
+      handleToggleControlsPopup();
+    } else {
+      lastMicroStripTapRef.current = now;
+    }
+  }, [handleToggleControlsPopup]);
+
   useEffect(() => {
     onSquareClickRef.current = handleSquareClick;
   }, [handleSquareClick]);
+
+  useEffect(() => {
+    onBackgroundDoubleTapRef.current = handleToggleControlsPopup;
+  }, [handleToggleControlsPopup]);
+
+  // Show a brief, one-time gesture tip when entering active play
+  useEffect(() => {
+    if (phase !== 'playing' || gestureTipShownRef.current) return;
+    gestureTipShownRef.current = true;
+    setShowGestureTip(true);
+    const timer = window.setTimeout(() => setShowGestureTip(false), 2800);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
 
   // Mount Three.js scene ONCE in isolated ref container
   useEffect(() => {
@@ -1581,7 +1660,9 @@ export default function App() {
       canvasMountRef.current,
       (sq) => onSquareClickRef.current(sq),
       initialBoardTheme,
-      initialShowCoords
+      initialShowCoords,
+      () => onBackgroundDoubleTapRef.current(),
+      initialPrefs.animateMoves
     );
     sceneRef.current = scene;
     if (savedActiveSnapshot) {
@@ -1596,7 +1677,12 @@ export default function App() {
       scene.dispose();
       sceneRef.current = null;
     };
-  }, [initialPrefs.theme, initialPrefs.showCoordinates, savedActiveSnapshot]);
+  }, [
+    initialPrefs.theme,
+    initialPrefs.showCoordinates,
+    initialPrefs.animateMoves,
+    savedActiveSnapshot,
+  ]);
 
   // Sync theme to 3D scene
   useEffect(() => {
@@ -1608,6 +1694,11 @@ export default function App() {
     sceneRef.current?.setShowCoordinates(showCoordinates);
   }, [showCoordinates]);
 
+  // Sync piece movement animation preference (fluid vs instant) to 3D scene
+  useEffect(() => {
+    sceneRef.current?.setAnimateMoves(animateMoves);
+  }, [animateMoves]);
+
   // Sync Title Showcase camera mode
   useEffect(() => {
     sceneRef.current?.setTitleShowcase(phase === 'title');
@@ -1617,6 +1708,10 @@ export default function App() {
   useEffect(() => {
     sceneRef.current?.setCameraLocked(cameraLocked);
   }, [cameraLocked]);
+
+  const isReviewMode = Boolean(
+    gameOver || reviewReport || (drawerOpen && drawerTab === 'review') || isViewingHistory
+  );
 
   // Sync complete board visual state into 3D scene
   useEffect(() => {
@@ -1633,6 +1728,7 @@ export default function App() {
       ghostPiece,
       threatOverlay,
       showThreatMap,
+      reviewMode: isReviewMode,
       lastMoveAnimation: lastMoveAnim,
       capturedByWhite,
       capturedByBlack,
@@ -1649,6 +1745,7 @@ export default function App() {
     ghostPiece,
     threatOverlay,
     showThreatMap,
+    isReviewMode,
     lastMoveAnim,
     capturedByWhite,
     capturedByBlack,
@@ -1829,6 +1926,7 @@ export default function App() {
       }));
       setPhase('playing');
       setSetupOpen(false);
+      setControlsOpen(false);
       setShowGameOverModal(false);
       setGameOver(null);
       setSelectedSquare(null);
@@ -1909,6 +2007,7 @@ export default function App() {
       setConfig(nextConfig);
       setPhase('playing');
       setSetupOpen(false);
+      setControlsOpen(false);
       setShowGameOverModal(false);
       setGameOver(null);
       setSelectedSquare(null);
@@ -1986,6 +2085,7 @@ export default function App() {
       }));
       setPhase('playing');
       setSetupOpen(false);
+      setControlsOpen(false);
       setActivePuzzle(null);
       setActiveOpening(null);
       setIsDailyPuzzleActive(false);
@@ -2512,13 +2612,14 @@ export default function App() {
         else if (setupOpen) setSetupOpen(false);
         else if (showGameOverModal) setShowGameOverModal(false);
         else if (drawerOpen) setDrawerOpen(false);
+        else if (controlsOpen) setControlsOpen(false);
         else if (progressiveHint) setProgressiveHint(null);
         else if (selectedSquare) setSelectedSquare(null);
         return;
       }
       if (phase !== 'playing') return;
       if (e.key === 'h' || e.key === 'H') {
-        setDockCollapsed((c) => !c);
+        setControlsOpen((c) => !c);
       } else if (e.key === 'i' || e.key === 'I') {
         handleRequestHint();
       } else if ((e.key === 'z' || e.key === 'Z') && !e.metaKey && !e.ctrlKey) {
@@ -2537,6 +2638,7 @@ export default function App() {
     setupOpen,
     showGameOverModal,
     drawerOpen,
+    controlsOpen,
     progressiveHint,
     selectedSquare,
     handleRequestHint,
@@ -2582,19 +2684,19 @@ export default function App() {
       ? topColor === 'w'
         ? activeOnlineMatch.whiteUid
           ? `${activeOnlineMatch.whiteName} (${activeOnlineMatch.whiteRating})`
-          : 'Waiting for opponent...'
+          : 'Waiting...'
         : activeOnlineMatch.blackUid
           ? `${activeOnlineMatch.blackName} (${activeOnlineMatch.blackRating})`
-          : 'Waiting for opponent...'
+          : 'Waiting...'
       : config.mode === 'opening' && activeOpening
-        ? `Book Opponent · ${activeOpening.eco}`
+        ? `${activeOpening.eco} · ${activeOpening.name}`
         : config.mode === 'ai'
-          ? `Engine · ${DIFFICULTY_PROFILES[config.difficulty].label} (${DIFFICULTY_PROFILES[config.difficulty].elo})`
+          ? `Engine ${DIFFICULTY_PROFILES[config.difficulty].elo}`
           : config.mode === 'puzzle'
-            ? `${isDailyPuzzleActive ? 'Daily Puzzle' : 'Puzzle'} · ${activePuzzle?.title ?? 'Tactics'}`
+            ? `${isDailyPuzzleActive ? 'Daily' : 'Puzzle'} · ${activePuzzle?.title ?? 'Tactics'}`
             : topColor === 'b'
-              ? 'Black Player'
-              : 'White Player';
+              ? 'Black'
+              : 'White';
 
   const bottomName =
     config.mode === 'online' && activeOnlineMatch
@@ -2602,14 +2704,14 @@ export default function App() {
         ? `${activeOnlineMatch.whiteName} (${activeOnlineMatch.whiteRating})`
         : `${activeOnlineMatch.blackName} (${activeOnlineMatch.blackRating})`
       : config.mode === 'opening' && activeOpening
-        ? `${playerProfile?.displayName || 'You'} · ${activeOpening.side === 'w' ? 'White' : 'Black'} Repertoire`
+        ? `${playerProfile?.displayName || 'You'} (${activeOpening.side === 'w' ? 'White' : 'Black'})`
         : config.mode === 'ai'
-          ? `${playerProfile?.displayName || 'You'} (${bottomColor === 'w' ? 'White' : 'Black'})`
+          ? `${playerProfile?.displayName || 'You'} (${bottomColor === 'w' ? 'W' : 'B'})`
           : config.mode === 'puzzle'
-            ? `${displayedChess.turn() === 'w' ? 'White' : 'Black'} to Move`
+            ? `${displayedChess.turn() === 'w' ? 'White' : 'Black'} to move`
             : bottomColor === 'w'
-              ? 'White Player'
-              : 'Black Player';
+              ? 'White'
+              : 'Black';
 
   const turnColor = displayedChess.turn();
   const showClocks =
@@ -2627,6 +2729,7 @@ export default function App() {
     if (drawerOpen && drawerTab === tab) {
       setDrawerOpen(false);
     } else {
+      setControlsOpen(false);
       setDrawerTab(tab);
       setDrawerOpen(true);
     }
@@ -2659,7 +2762,9 @@ export default function App() {
             ghostPiece={ghostPiece}
             threatOverlay={threatOverlay}
             showThreatMap={showThreatMap}
+            reviewMode={isReviewMode}
             onSquareClick={handleSquareClick}
+            onBackgroundDoubleTap={handleToggleControlsPopup}
           />
         </div>
       )}
@@ -2689,376 +2794,388 @@ export default function App() {
         />
       )}
 
-      {/* Low-Occlusion Gameplay HUD (pointer-events-none wrapper, 85%+ unobstructed central viewport) */}
+      {/* Distraction-Free Ultra-Minimal Gameplay HUD (Controls auto-hide during play; double-tap outside board to pop up) */}
       {phase === 'playing' && (
-        <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
-          {/* TOP PERIMETER CLUSTER */}
-          <div className="flex items-start justify-between gap-3">
-            {/* Top-Left: Compact Opponent Status + Material + Clock + Slim Eval */}
-            <div className="pointer-events-auto flex flex-col gap-1.5 bg-[#101219]/92 border border-white/10 rounded-lg px-3.5 py-2.5 max-w-[340px]">
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-2.5 h-2.5 rounded-sm border shrink-0 ${
-                        topColor === 'w'
-                          ? 'bg-[#F4EFE3] border-white/40'
-                          : 'bg-[#1F222B] border-[#D4A359]/70'
-                      }`}
-                    />
-                    <span className="text-xs font-semibold text-[#F4F1EA] truncate">{topName}</span>
-                  </div>
-                  <div className="flex items-center gap-1 mt-1 h-4">
-                    {(topColor === 'w' ? capturedByWhite : capturedByBlack).slice(0, 8).map((t, i) => (
-                      <div key={`${t}-${i}`} className="w-3.5 h-3.5 opacity-90">
-                        <ChessPieceSVG type={t} color={topColor === 'w' ? 'b' : 'w'} />
-                      </div>
-                    ))}
-                    {((topColor === 'w' && materialDiff > 0) || (topColor === 'b' && materialDiff < 0)) && (
-                      <span className="text-[11px] font-mono-tabular text-[#D4A359] ml-1">
-                        +{Math.abs(materialDiff)}
-                      </span>
-                    )}
-                  </div>
-                </div>
+        <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-1.5 sm:p-2">
+          {/* TOP EDGE MICRO CLUSTER */}
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between gap-1.5">
+              {/* Top-Left: Ultra-Compact Single-Line Opponent & Engine Micro Strip */}
+              <div
+                onClick={handleMicroStripTap}
+                title="Double-tap for controls"
+                className="pointer-events-auto inline-flex items-center gap-1.5 bg-[#101219]/78 border border-white/10 rounded-md px-2 py-1 text-[10px] sm:text-[11px] max-w-[64vw] sm:max-w-[320px] cursor-pointer"
+              >
+                <span
+                  className={`w-2 h-2 rounded-[2px] border shrink-0 ${
+                    topColor === 'w'
+                      ? 'bg-[#F4EFE3] border-white/40'
+                      : 'bg-[#1F222B] border-[#D4A359]/70'
+                  }`}
+                />
+                <span className="font-medium text-[#E8E4DA] truncate max-w-[84px] sm:max-w-[130px]">
+                  {topName}
+                </span>
 
                 {showClocks && (
-                  <div
-                    className={`px-2.5 py-1 rounded font-mono-tabular text-sm font-semibold shrink-0 ${
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono-tabular text-[10px] sm:text-[11px] font-semibold shrink-0 leading-none ${
                       turnColor === topColor && !gameOver
                         ? 'bg-[#D4A359] text-[#111216]'
                         : 'bg-[#181B24] text-[#B8B4A9]'
                     }`}
                   >
                     {formatClock(clocks[topColor])}
-                  </div>
+                  </span>
+                )}
+
+                {!hideEngineAssist ? (
+                  <span className="inline-flex items-center gap-1 pl-1 border-l border-white/10 shrink-0">
+                    <span className="hidden sm:block w-8 h-1 rounded-full bg-[#242834] overflow-hidden">
+                      <span
+                        className="block h-full bg-[#EAE4D7] transition-all duration-300"
+                        style={{ width: `${evalWhitePct}%` }}
+                      />
+                    </span>
+                    <span className="font-mono-tabular text-[10px] text-[#B8B4A9]">
+                      {aiThinking ? '…' : evalLabel}
+                    </span>
+                  </span>
+                ) : isLiveOnlineMatch ? (
+                  <span className="pl-1 border-l border-white/10 text-[10px] text-[#D4A359] font-mono-tabular shrink-0">
+                    {activeOnlineMatch?.status === 'waiting'
+                      ? activeOnlineMatch.roomCode
+                      : turnColor === myOnlineColor
+                        ? 'Your turn'
+                        : 'Wait'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 pl-1 border-l border-white/10 font-mono-tabular text-[10px] text-[#E8C884] shrink-0">
+                    <Clock className="w-2.5 h-2.5 text-[#D4A359]" />
+                    {formatSolveDuration(
+                      myDailySolve?.solveTimeMs ??
+                        localDailySolve?.solveTimeMs ??
+                        dailyElapsedMs
+                    )}
+                  </span>
+                )}
+
+                {config.mode === 'opening' && activeOpening && (
+                  <span className="pl-1 border-l border-white/10 font-mono-tabular text-[10px] text-[#D4A359] shrink-0">
+                    {Math.min(openingStepIdx, activeOpening.steps.length)}/{activeOpening.steps.length}
+                  </span>
+                )}
+
+                {isViewingHistory && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setViewPly(sanHistory.length);
+                    }}
+                    className="pl-1 border-l border-white/10 text-[#D4A359] font-semibold hover:underline shrink-0 cursor-pointer"
+                  >
+                    Live
+                  </button>
                 )}
               </div>
 
-              {/* Slim Evaluation Bar (hidden during live ranked online play & official timed Daily runs for fair play) */}
-              {!hideEngineAssist ? (
-                <div className="flex items-center gap-2 pt-1 border-t border-white/8">
-                  <div className="flex-1 h-1.5 rounded-full bg-[#242834] overflow-hidden">
-                    <div
-                      className="h-full bg-[#EAE4D7] transition-all duration-300"
-                      style={{ width: `${evalWhitePct}%` }}
-                    />
-                  </div>
-                  <span className="text-[11px] font-mono-tabular text-[#C8C4BA] w-10 text-right shrink-0">
-                    {evalLabel}
-                  </span>
-                </div>
-              ) : isLiveOnlineMatch ? (
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/8 text-[11px] text-[#9C9990]">
-                  <span className="text-[#D4A359] font-medium">
-                    Ranked Online · Room {activeOnlineMatch?.roomCode}
-                  </span>
-                  <span className="font-mono-tabular">
-                    {activeOnlineMatch?.status === 'waiting'
-                      ? 'Waiting'
-                      : turnColor === myOnlineColor
-                        ? 'Your turn'
-                        : 'Opponent'}
-                  </span>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/8 text-[11px] text-[#9C9990]">
-                  <span className="text-[#D4A359] font-medium">Daily Timed Run</span>
-                  <span className="font-mono-tabular text-[#E8C884]">
-                    {formatSolveDuration(dailyElapsedMs)}
-                  </span>
-                </div>
-              )}
-
-              {(opening || aiThinking || isViewingHistory) && (
-                <div className="flex items-center justify-between gap-2 text-[11px] text-[#9C9990]">
-                  <span className="truncate">
-                    {isViewingHistory
-                      ? `Viewing move ${viewPly} of ${sanHistory.length}`
-                      : aiThinking
-                        ? 'Engine calculating...'
-                        : opening?.name}
-                  </span>
-                  {isViewingHistory && (
-                    <button
-                      type="button"
-                      onClick={() => setViewPly(sanHistory.length)}
-                      className="text-[#D4A359] hover:underline font-medium shrink-0 cursor-pointer"
-                    >
-                      Resume Live
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Top-Center: Online Waiting Room Code Banner */}
-            {config.mode === 'online' && activeOnlineMatch?.status === 'waiting' && (
-              <div className="pointer-events-auto hidden md:flex items-center gap-3 bg-[#101219]/94 border border-[#D4A359]/45 rounded-lg px-4 py-2 text-xs">
-                <span className="text-[#B8B4A9]">Waiting for opponent · Code</span>
-                <span className="font-mono-tabular font-semibold tracking-widest text-[#F4F1EA]">
-                  {activeOnlineMatch.roomCode}
-                </span>
+              {/* Top-Right: Discreet Micro Trigger (hidden state) OR Compact Utilities (popped-up state) */}
+              {!controlsOpen ? (
                 <button
                   type="button"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(activeOnlineMatch.roomCode);
-                      setCopiedRoomCode(true);
-                      window.setTimeout(() => setCopiedRoomCode(false), 1800);
-                    } catch {
-                      // ignore clipboard errors
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/8 hover:bg-white/15 text-[#F4F1EA] cursor-pointer"
+                  onClick={handleToggleControlsPopup}
+                  title="Open controls (or double-tap outside board / press H)"
+                  aria-label="Open controls"
+                  className="hud-trigger-fade pointer-events-auto inline-flex items-center gap-1.5 bg-[#101219]/78 hover:bg-[#101219]/95 border border-white/10 rounded-md px-2 py-1 text-[10px] sm:text-[11px] text-[#C8C4BA] hover:text-[#F4F1EA] transition-colors cursor-pointer shrink-0"
                 >
-                  {copiedRoomCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedRoomCode ? 'Copied' : 'Copy'}</span>
+                  {showClocks ? (
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-mono-tabular text-[10px] sm:text-[11px] font-semibold leading-none ${
+                        turnColor === bottomColor && !gameOver
+                          ? 'bg-[#D4A359] text-[#111216]'
+                          : 'bg-[#181B24] text-[#B8B4A9]'
+                      }`}
+                    >
+                      {formatClock(clocks[bottomColor])}
+                    </span>
+                  ) : (
+                    <span
+                      className={`w-2 h-2 rounded-[2px] border shrink-0 ${
+                        turnColor === 'w'
+                          ? 'bg-[#F4EFE3] border-white/40'
+                          : 'bg-[#1F222B] border-[#D4A359]/70'
+                      }`}
+                    />
+                  )}
+                  {checkSquare && !gameOver && (
+                    <span className="text-red-400 font-semibold">Check</span>
+                  )}
+                  <SlidersHorizontal className="w-3 h-3 text-[#D4A359]" />
                 </button>
-              </div>
-            )}
-
-            {/* Top-Center: Opening Repertoire Practice Banner */}
-            {config.mode === 'opening' && activeOpening && (
-              <div className="pointer-events-auto hidden md:flex items-center gap-3 bg-[#101219]/94 border border-[#D4A359]/45 rounded-lg px-4 py-2 text-xs max-w-[540px]">
-                <GraduationCap className="w-4 h-4 text-[#D4A359] shrink-0" />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono-tabular text-[11px] font-semibold text-[#D4A359]">
-                      {activeOpening.eco}
-                    </span>
-                    <span className="font-semibold text-[#F4F1EA] truncate">
-                      {activeOpening.name}: {activeOpening.variation}
-                    </span>
-                    <span className="font-mono-tabular text-[11px] text-[#9C9990] shrink-0">
-                      {Math.min(openingStepIdx, activeOpening.steps.length)}/{activeOpening.steps.length}
-                    </span>
-                  </div>
-                  <div
-                    className={`text-[11px] truncate mt-0.5 ${
-                      openingStatus === 'wrong'
-                        ? 'text-red-400'
-                        : openingStatus === 'completed'
-                          ? 'text-emerald-400 font-medium'
-                          : 'text-[#B8B4A9]'
-                    }`}
-                  >
-                    {openingFeedback}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+              ) : (
+                <div className="hud-reveal-down pointer-events-auto flex items-center gap-1 bg-[#101219]/94 border border-[#D4A359]/30 rounded-md p-1 shadow-lg">
                   <button
                     type="button"
-                    onClick={handleRestartOpeningPractice}
-                    className="px-2 py-1 rounded bg-white/8 hover:bg-white/15 text-[#F4F1EA] cursor-pointer whitespace-nowrap"
+                    onClick={() => setViewDim((d) => (d === '3d' ? '2d' : '3d'))}
+                    title="Switch between 3D and 2D Board"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#181B25] hover:bg-[#222634] text-[11px] font-medium text-[#F4F1EA] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    Restart
+                    {viewDim === '3d' ? (
+                      <>
+                        <Grid2X2 className="w-3 h-3 text-[#D4A359]" />
+                        <span>2D</span>
+                      </>
+                    ) : (
+                      <>
+                        <Box className="w-3 h-3 text-[#D4A359]" />
+                        <span>3D</span>
+                      </>
+                    )}
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openInspectorTab('online')}
+                    title={
+                      authUser && playerProfile
+                        ? `${playerProfile.displayName} · ${playerProfile.rating} ELO`
+                        : 'Online Multiplayer & Rankings'
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#181B25] hover:bg-[#222634] text-[11px] font-medium text-[#F4F1EA] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {authUser && playerProfile ? (
+                      <>
+                        {playerProfile.photoURL ? (
+                          <img
+                            src={playerProfile.photoURL}
+                            alt={playerProfile.displayName}
+                            referrerPolicy="no-referrer"
+                            className="w-3.5 h-3.5 rounded-full object-cover"
+                          />
+                        ) : (
+                          <Globe className="w-3 h-3 text-[#D4A359]" />
+                        )}
+                        <span className="font-mono-tabular text-[#D4A359] font-semibold">
+                          {playerProfile.rating}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Globe className="w-3 h-3 text-[#D4A359]" />
+                        <span className="hidden sm:inline">Online</span>
+                      </>
+                    )}
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => {
-                      setAcademySubTab('openings');
-                      setDrawerTab('academy');
-                      setDrawerOpen(true);
+                      const next = { ...audioSettings, masterMuted: !audioSettings.masterMuted };
+                      soundEngine.setSettings(next);
+                      setAudioSettings(next);
+                      if (!next.masterMuted) soundEngine.playUiClick();
                     }}
-                    className="px-2.5 py-1 rounded bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] font-semibold cursor-pointer whitespace-nowrap"
+                    aria-label={audioSettings.masterMuted ? 'Unmute audio' : 'Mute audio'}
+                    title={audioSettings.masterMuted ? 'Unmute audio' : 'Mute audio'}
+                    className="p-1 rounded text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 transition-colors cursor-pointer"
                   >
-                    Lines
+                    {audioSettings.masterMuted ? (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openInspectorTab('settings')}
+                    aria-label="Audio and studio settings"
+                    title="Settings"
+                    className="p-1 rounded text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 transition-colors cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setControlsOpen(false);
+                      setSetupOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>New</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setControlsOpen(false)}
+                    aria-label="Hide controls"
+                    title="Hide controls"
+                    className="p-1 rounded text-[#9C9990] hover:text-[#F4F1EA] hover:bg-white/8 transition-colors cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
 
-            {/* Top-Center: Daily Tactical Puzzle & Curated Puzzle Banner */}
-            {config.mode === 'puzzle' && activePuzzle && (
-              <div className="pointer-events-auto hidden md:flex items-center gap-3 bg-[#101219]/94 border border-[#D4A359]/45 rounded-lg px-4 py-2 text-xs">
-                {isDailyPuzzleActive ? (
-                  <>
-                    <Flame className="w-4 h-4 text-[#D4A359] shrink-0" />
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-[#F4F1EA]">
-                        Daily · {activePuzzle.title}
-                      </span>
-                      <span className="inline-flex items-center gap-1 font-mono-tabular font-semibold text-[#E8C884] bg-[#181B24] border border-[#D4A359]/35 rounded px-2 py-0.5">
-                        <Clock className="w-3 h-3 text-[#D4A359]" />
-                        {formatSolveDuration(
-                          myDailySolve?.solveTimeMs ??
-                            localDailySolve?.solveTimeMs ??
-                            dailyElapsedMs
-                        )}
-                      </span>
-                    </div>
-                    {puzzleStatus === 'wrong' && (
-                      <span className="text-red-400 font-medium">Off target — try again</span>
-                    )}
-                    {(puzzleStatus === 'solved' || myDailySolve || localDailySolve) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAcademySubTab('daily');
-                          setDrawerTab('academy');
-                          setDrawerOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 text-[#0B0C10] font-semibold cursor-pointer whitespace-nowrap"
-                      >
-                        <Trophy className="w-3.5 h-3.5" />
-                        Leaderboard
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <div>
-                      <span className="font-semibold text-[#F4F1EA]">{activePuzzle.title}</span>
-                      <span className="text-[#9C9990] mx-2">·</span>
-                      <span className="text-[#D4A359] font-mono-tabular">
-                        {activePuzzle.category} ({activePuzzle.rating})
-                      </span>
-                    </div>
-                    {puzzleStatus === 'wrong' && (
-                      <span className="text-red-400 font-medium">
-                        Not the sharpest move — try again
-                      </span>
-                    )}
-                    {puzzleStatus === 'solved' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const idx = CURATED_PUZZLES.findIndex((p) => p.id === activePuzzle.id);
-                          const next = CURATED_PUZZLES[(idx + 1) % CURATED_PUZZLES.length];
-                          startMatch({ ...config, mode: 'puzzle' }, next);
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 text-[#0B0C10] font-semibold cursor-pointer whitespace-nowrap"
-                      >
-                        Solved · Next
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-
-            {/* Top-Right: Compact View, Online Profile & Match Utilities */}
-            <div className="pointer-events-auto flex items-center gap-1.5 bg-[#101219]/92 border border-white/10 rounded-lg p-1.5">
-              <button
-                type="button"
-                onClick={() => setViewDim((d) => (d === '3d' ? '2d' : '3d'))}
-                title="Switch between 3D and 2D Board"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181B25] hover:bg-[#222634] text-xs font-medium text-[#F4F1EA] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {viewDim === '3d' ? (
-                  <>
-                    <Grid2X2 className="w-3.5 h-3.5 text-[#D4A359]" />
-                    <span>2D</span>
-                  </>
-                ) : (
-                  <>
-                    <Box className="w-3.5 h-3.5 text-[#D4A359]" />
-                    <span>3D</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openInspectorTab('online')}
-                title={
-                  authUser && playerProfile
-                    ? `${playerProfile.displayName} · ${playerProfile.rating} ELO`
-                    : 'Online Multiplayer, Rankings & Google Sign-In'
-                }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  drawerOpen && drawerTab === 'online'
-                    ? 'bg-[#D4A359]/20 text-[#E8C884] border border-[#D4A359]/45'
-                    : 'bg-[#181B25] hover:bg-[#222634] text-[#F4F1EA]'
-                }`}
-              >
-                {authUser && playerProfile ? (
-                  <>
-                    {playerProfile.photoURL ? (
-                      <img
-                        src={playerProfile.photoURL}
-                        alt={playerProfile.displayName}
-                        referrerPolicy="no-referrer"
-                        className="w-4 h-4 rounded-full object-cover"
-                      />
+            {/* Ultra-Slim Contextual Mode Alerts (Only shown when actionable or popped up) */}
+            <div className="flex justify-center">
+              {config.mode === 'online' && activeOnlineMatch?.status === 'waiting' && (
+                <div className="pointer-events-auto inline-flex items-center gap-2 bg-[#101219]/90 border border-[#D4A359]/40 rounded-md px-2.5 py-1 text-[11px]">
+                  <span className="text-[#B8B4A9]">Room</span>
+                  <span className="font-mono-tabular font-semibold tracking-wider text-[#F4F1EA]">
+                    {activeOnlineMatch.roomCode}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(activeOnlineMatch.roomCode);
+                        setCopiedRoomCode(true);
+                        window.setTimeout(() => setCopiedRoomCode(false), 1800);
+                      } catch {
+                        // ignore clipboard errors
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/15 text-[#F4F1EA] cursor-pointer"
+                  >
+                    {copiedRoomCode ? (
+                      <Check className="w-3 h-3 text-emerald-400" />
                     ) : (
-                      <Globe className="w-3.5 h-3.5 text-[#D4A359]" />
+                      <Copy className="w-3 h-3" />
                     )}
-                    <span className="font-mono-tabular text-[#D4A359] font-semibold">
-                      {playerProfile.rating}
+                    <span>{copiedRoomCode ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
+
+              {config.mode === 'opening' &&
+                activeOpening &&
+                (controlsOpen || openingStatus === 'wrong' || openingStatus === 'completed') && (
+                  <div className="hud-reveal-down pointer-events-auto inline-flex items-center gap-2 bg-[#101219]/90 border border-[#D4A359]/40 rounded-md px-2.5 py-1 text-[11px] max-w-[94vw] sm:max-w-[500px]">
+                    <GraduationCap className="w-3.5 h-3.5 text-[#D4A359] shrink-0" />
+                    <span
+                      className={`truncate ${
+                        openingStatus === 'wrong'
+                          ? 'text-red-400'
+                          : openingStatus === 'completed'
+                            ? 'text-emerald-400 font-medium'
+                            : 'text-[#D6D2C9]'
+                      }`}
+                    >
+                      {openingFeedback}
                     </span>
-                  </>
-                ) : (
-                  <>
-                    <Globe className="w-3.5 h-3.5 text-[#D4A359]" />
-                    <span className="hidden sm:inline">Online</span>
-                  </>
+                    <button
+                      type="button"
+                      onClick={handleRestartOpeningPractice}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/15 text-[#F4F1EA] cursor-pointer shrink-0"
+                    >
+                      Restart
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setControlsOpen(false);
+                        setAcademySubTab('openings');
+                        setDrawerTab('academy');
+                        setDrawerOpen(true);
+                      }}
+                      className="px-2 py-0.5 rounded bg-[#D4A359] text-[#111216] font-semibold cursor-pointer shrink-0"
+                    >
+                      Lines
+                    </button>
+                  </div>
                 )}
-              </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  const next = { ...audioSettings, masterMuted: !audioSettings.masterMuted };
-                  soundEngine.setSettings(next);
-                  setAudioSettings(next);
-                  if (!next.masterMuted) soundEngine.playUiClick();
-                }}
-                aria-label={audioSettings.masterMuted ? 'Unmute audio' : 'Mute audio'}
-                title={audioSettings.masterMuted ? 'Unmute audio' : 'Mute audio'}
-                className="p-1.5 rounded-md text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 transition-colors cursor-pointer"
-              >
-                {audioSettings.masterMuted ? (
-                  <VolumeX className="w-4 h-4" />
-                ) : (
-                  <Volume2 className="w-4 h-4" />
+              {config.mode === 'puzzle' &&
+                activePuzzle &&
+                (controlsOpen || puzzleStatus === 'wrong' || puzzleStatus === 'solved') && (
+                  <div className="hud-reveal-down pointer-events-auto inline-flex items-center gap-2 bg-[#101219]/90 border border-[#D4A359]/40 rounded-md px-2.5 py-1 text-[11px]">
+                    {isDailyPuzzleActive ? (
+                      <>
+                        <Flame className="w-3.5 h-3.5 text-[#D4A359] shrink-0" />
+                        <span className="font-medium text-[#F4F1EA] truncate max-w-[140px] sm:max-w-none">
+                          {activePuzzle.title}
+                        </span>
+                        {(() => {
+                          const diff = getPuzzleDifficulty(activePuzzle);
+                          return (
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase tracking-wide shrink-0 ${diff.badgeClass}`}
+                            >
+                              {diff.level}
+                            </span>
+                          );
+                        })()}
+                        {puzzleStatus === 'wrong' && (
+                          <span className="text-red-400 font-medium">Try again</span>
+                        )}
+                        {(puzzleStatus === 'solved' || myDailySolve || localDailySolve) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setControlsOpen(false);
+                              setAcademySubTab('daily');
+                              setDrawerTab('academy');
+                              setDrawerOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500 text-[#0B0C10] font-semibold cursor-pointer shrink-0"
+                          >
+                            <Trophy className="w-3 h-3" />
+                            Ranks
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-medium text-[#F4F1EA] truncate max-w-[140px] sm:max-w-none">
+                          {activePuzzle.title}
+                        </span>
+                        {puzzleStatus === 'wrong' && (
+                          <span className="text-red-400 font-medium">Try again</span>
+                        )}
+                        {puzzleStatus === 'solved' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const idx = CURATED_PUZZLES.findIndex((p) => p.id === activePuzzle.id);
+                              const next = CURATED_PUZZLES[(idx + 1) % CURATED_PUZZLES.length];
+                              startMatch({ ...config, mode: 'puzzle' }, next);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500 text-[#0B0C10] font-semibold cursor-pointer shrink-0"
+                          >
+                            Next
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openInspectorTab('settings')}
-                aria-label="Audio and studio settings"
-                title="Audio & Studio Settings"
-                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-                  drawerOpen && drawerTab === 'settings'
-                    ? 'text-[#D4A359] bg-[#D4A359]/15'
-                    : 'text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8'
-                }`}
-              >
-                <SlidersHorizontal className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playUiClick();
-                  setSetupOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>New</span>
-              </button>
             </div>
           </div>
 
-          {/* BOTTOM COLLAPSIBLE DOCK + PROGRESSIVE HINT STRIP */}
-          <div className="flex flex-col items-center gap-2">
-            {/* Progressive 5-Level Hint Strip (appears right above dock without covering board) */}
-            {progressiveHint && !dockCollapsed && (
-              <div className="pointer-events-auto w-full max-w-[760px] bg-[#101219]/95 border border-[#D4A359]/45 rounded-lg px-4 py-2.5 flex items-center justify-between gap-3 shadow-xl">
+          {/* BOTTOM EDGE: MICRO HANDLE (DEFAULT HIDDEN) OR COMPACT POPUP CONTROLS */}
+          <div className="flex flex-col items-center gap-1.5">
+            {/* Compact Progressive Hint Strip (only when explicitly requested) */}
+            {progressiveHint && (
+              <div className="pointer-events-auto w-full max-w-[min(640px,95vw)] bg-[#101219]/94 border border-[#D4A359]/45 rounded-lg px-3 py-1.5 flex items-center justify-between gap-2 shadow-xl">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-[11px] text-[#D4A359] font-medium">
-                    <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                  <div className="flex items-center gap-1.5 text-[10px] text-[#D4A359] font-medium">
+                    <Lightbulb className="w-3 h-3 shrink-0" />
                     <span>
-                      Hint Level {progressiveHint.level} / 5 · {progressiveHint.tacticTag}
+                      L{progressiveHint.level}/5 · {progressiveHint.tacticTag}
                     </span>
-                    <span className="font-mono-tabular text-emerald-400">{progressiveHint.scoreLabel}</span>
+                    <span className="font-mono-tabular text-emerald-400">
+                      {progressiveHint.scoreLabel}
+                    </span>
                   </div>
-                  <p className="text-xs text-[#F4F1EA] mt-0.5 leading-snug">
+                  <p className="text-[11px] text-[#F4F1EA] mt-0.5 leading-snug">
                     {progressiveHint.level === 1 && progressiveHint.zoneText}
                     {progressiveHint.level === 2 && progressiveHint.pieceText}
                     {progressiveHint.level === 3 && progressiveHint.targetSquareText}
@@ -3067,21 +3184,21 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   {progressiveHint.level < 5 && (
                     <button
                       type="button"
                       onClick={() => handleRequestHint()}
-                      className="px-2.5 py-1.5 rounded-md bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      className="px-2 py-1 rounded bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                     >
-                      Level {progressiveHint.level + 1}
+                      L{progressiveHint.level + 1}
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => setProgressiveHint(null)}
                     aria-label="Dismiss hint"
-                    className="p-1.5 rounded-md text-[#9C9990] hover:text-[#F4F1EA] hover:bg-white/8 cursor-pointer"
+                    className="p-1 rounded text-[#9C9990] hover:text-[#F4F1EA] hover:bg-white/8 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -3090,9 +3207,9 @@ export default function App() {
             )}
 
             {/* Incoming Online Draw Offer Prompt */}
-            {incomingOnlineDrawOffer && activeOnlineMatch && !dockCollapsed && (
-              <div className="pointer-events-auto flex items-center gap-3 bg-[#141720] border border-[#D4A359]/50 rounded-lg px-4 py-2 text-xs">
-                <span className="text-[#F4F1EA]">Opponent offers a draw</span>
+            {incomingOnlineDrawOffer && activeOnlineMatch && (
+              <div className="pointer-events-auto flex items-center gap-2 bg-[#141720]/95 border border-[#D4A359]/50 rounded-md px-3 py-1.5 text-[11px]">
+                <span className="text-[#F4F1EA]">Draw offer</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -3104,16 +3221,16 @@ export default function App() {
                       blackClockSec: clocks.b,
                     }).catch(() => {});
                   }}
-                  className="px-2.5 py-1 rounded bg-[#D4A359] text-[#111216] font-semibold cursor-pointer"
+                  className="px-2 py-0.5 rounded bg-[#D4A359] text-[#111216] font-semibold cursor-pointer"
                 >
-                  Accept Draw
+                  Accept
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     updateDrawOffer(activeOnlineMatch, '').catch(() => {});
                   }}
-                  className="px-2.5 py-1 rounded bg-white/10 text-[#E6E2D8] cursor-pointer"
+                  className="px-2 py-0.5 rounded bg-white/10 text-[#E6E2D8] cursor-pointer"
                 >
                   Decline
                 </button>
@@ -3121,14 +3238,10 @@ export default function App() {
             )}
 
             {/* Inline Resign / Draw Confirmation */}
-            {confirmAction && !dockCollapsed && (
-              <div className="pointer-events-auto flex items-center gap-3 bg-[#141720] border border-red-400/40 rounded-lg px-4 py-2 text-xs">
+            {confirmAction && (
+              <div className="pointer-events-auto flex items-center gap-2 bg-[#141720]/95 border border-red-400/40 rounded-md px-3 py-1.5 text-[11px]">
                 <span className="text-[#F4F1EA]">
-                  {confirmAction === 'resign'
-                    ? 'Resign this match?'
-                    : config.mode === 'online'
-                      ? 'Send draw offer to opponent?'
-                      : 'Agree to a draw?'}
+                  {confirmAction === 'resign' ? 'Resign match?' : 'Offer / agree draw?'}
                 </span>
                 <button
                   type="button"
@@ -3146,6 +3259,7 @@ export default function App() {
                         }).catch(() => {});
                       }
                       setConfirmAction(null);
+                      setControlsOpen(false);
                       return;
                     }
                     const over: GameOverState =
@@ -3159,103 +3273,125 @@ export default function App() {
                     setGameOver(over);
                     setShowGameOverModal(true);
                     setConfirmAction(null);
+                    setControlsOpen(false);
                     soundEngine.playGameOver(false);
                     recordFinishedGame(over, sanHistory, liveChess.fen(), liveChess.pgn());
                   }}
-                  className="px-2.5 py-1 rounded bg-red-500 text-white font-semibold cursor-pointer"
+                  className="px-2 py-0.5 rounded bg-red-500 text-white font-semibold cursor-pointer"
                 >
                   Confirm
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmAction(null)}
-                  className="px-2.5 py-1 rounded bg-white/10 text-[#E6E2D8] cursor-pointer"
+                  className="px-2 py-0.5 rounded bg-white/10 text-[#E6E2D8] cursor-pointer"
                 >
                   Cancel
                 </button>
               </div>
             )}
 
-            {/* Collapsible Zen-Mode Handle */}
-            <div className="pointer-events-auto flex flex-col items-center w-full max-w-[min(980px,96vw)]">
+            {/* One-Time Auto-Fading Gesture Tip */}
+            {showGestureTip && !controlsOpen && (
+              <div className="text-[10px] text-[#C8C4BA] bg-[#101219]/85 border border-white/10 rounded-md px-2.5 py-0.5">
+                Double-tap outside board for controls
+              </div>
+            )}
+
+            {/* Ultra-Small Hidden Handle OR Compact Floating Controls Popup */}
+            {!controlsOpen ? (
               <button
                 type="button"
-                onClick={() => setDockCollapsed((c) => !c)}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-t-lg bg-[#101219]/92 border border-b-0 border-white/10 text-[11px] text-[#B8B4A9] hover:text-[#F4F1EA] transition-colors cursor-pointer"
+                onClick={handleToggleControlsPopup}
+                aria-label="Open controls popup"
+                title="Tap here or double-tap outside board for controls (H)"
+                className="hud-trigger-fade pointer-events-auto inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#101219]/68 hover:bg-[#101219]/92 border border-white/12 text-[10px] text-[#9C9990] hover:text-[#F4F1EA] opacity-75 hover:opacity-100 transition-opacity cursor-pointer"
               >
-                {dockCollapsed ? (
-                  <>
-                    <ChevronUp className="w-3.5 h-3.5 text-[#D4A359]" />
-                    <span>Show Controls (H)</span>
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown className="w-3.5 h-3.5 text-[#D4A359]" />
-                    <span>Hide Controls</span>
-                  </>
-                )}
+                <ChevronUp className="w-3 h-3 text-[#D4A359]" />
+                <span className="w-4 h-0.5 rounded-full bg-white/30" aria-hidden="true" />
               </button>
-
-              {!dockCollapsed && (
-                <div className="w-full bg-[#101219]/95 border border-white/10 rounded-xl px-3 py-2 shadow-2xl flex flex-wrap items-center justify-between gap-2">
-                  {/* Zone A: Player Identity & Clock */}
-                  <div className="flex items-center gap-2.5 min-w-0">
+            ) : (
+              <div className="hud-reveal-down pointer-events-auto w-full max-w-[min(780px,96vw)] bg-[#101219]/96 border border-[#D4A359]/30 rounded-xl px-2.5 py-2 shadow-2xl flex flex-col gap-1.5">
+                {/* Compact Popup Header: Player Status + Captured + Tiny Hide */}
+                <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/8">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <span
-                      className={`w-2.5 h-2.5 rounded-sm border shrink-0 ${
+                      className={`w-2 h-2 rounded-[2px] border shrink-0 ${
                         bottomColor === 'w'
                           ? 'bg-[#F4EFE3] border-white/40'
                           : 'bg-[#1F222B] border-[#D4A359]/70'
                       }`}
                     />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#F4F1EA] truncate">{bottomName}</div>
-                      <div className="text-[11px] text-[#9C9990] whitespace-nowrap">
-                        {gameOver
-                          ? `${gameOver.reason} (${gameOver.resultCode})`
-                          : config.mode === 'online' && activeOnlineMatch?.status === 'waiting'
-                            ? 'Waiting for opponent'
-                            : checkSquare
-                              ? `${turnColor === 'w' ? 'White' : 'Black'} in Check`
-                              : `${turnColor === 'w' ? 'White' : 'Black'} to move`}
-                      </div>
-                    </div>
-
+                    <span className="text-[11px] font-semibold text-[#F4F1EA] truncate">
+                      {bottomName}
+                    </span>
+                    <span className="text-[10px] text-[#9C9990] whitespace-nowrap">
+                      ·{' '}
+                      {gameOver
+                        ? `${gameOver.reason}`
+                        : checkSquare
+                          ? 'Check'
+                          : `${turnColor === 'w' ? 'White' : 'Black'} turn`}
+                    </span>
                     {showClocks && (
-                      <div
-                        className={`px-2.5 py-1 rounded font-mono-tabular text-sm font-semibold shrink-0 ${
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-mono-tabular text-[11px] font-semibold shrink-0 leading-none ${
                           turnColor === bottomColor && !gameOver
                             ? 'bg-[#D4A359] text-[#111216]'
                             : 'bg-[#181B24] text-[#B8B4A9]'
                         }`}
                       >
                         {formatClock(clocks[bottomColor])}
-                      </div>
+                      </span>
                     )}
                   </div>
 
-                  {/* Zone B: Core Actions (Hint, Undo/Redo, Camera, Theme Swatches) */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="hidden sm:flex items-center gap-0.5">
+                      {(topColor === 'w' ? capturedByWhite : capturedByBlack)
+                        .slice(0, 6)
+                        .map((t, i) => (
+                          <div key={`${t}-${i}`} className="w-3 h-3 opacity-85">
+                            <ChessPieceSVG type={t} color={topColor === 'w' ? 'b' : 'w'} />
+                          </div>
+                        ))}
+                      {materialDiff !== 0 && (
+                        <span className="text-[10px] font-mono-tabular text-[#D4A359] ml-0.5">
+                          {materialDiff > 0 ? `+${materialDiff}W` : `+${Math.abs(materialDiff)}B`}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setControlsOpen(false)}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white/8 hover:bg-white/15 text-[10px] text-[#B8B4A9] hover:text-[#F4F1EA] cursor-pointer whitespace-nowrap"
+                    >
+                      <ChevronDown className="w-3 h-3 text-[#D4A359]" />
+                      <span>Hide</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Compact Popup Controls Row */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1 flex-wrap">
                     <button
                       type="button"
-                      onClick={() => handleRequestHint()}
+                      onClick={() => {
+                        handleRequestHint();
+                        setControlsOpen(false);
+                      }}
                       disabled={
                         Boolean(gameOver) ||
                         isViewingHistory ||
                         isLiveOnlineMatch ||
                         (isOfficialDailyRun && puzzleStatus !== 'solved')
                       }
-                      title={
-                        isLiveOnlineMatch
-                          ? 'Hints are disabled during ranked online play'
-                          : isOfficialDailyRun && puzzleStatus !== 'solved'
-                            ? 'Hints are disabled during the official timed Daily Puzzle'
-                            : config.mode === 'opening'
-                              ? 'Reveal optimal repertoire book move (I)'
-                              : 'Progressive Tactical Hint (I)'
-                      }
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#D4A359]/18 hover:bg-[#D4A359]/28 border border-[#D4A359]/45 text-xs font-semibold text-[#E8C884] disabled:opacity-35 transition-colors cursor-pointer whitespace-nowrap"
+                      title="Hint (I)"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#D4A359]/18 hover:bg-[#D4A359]/28 border border-[#D4A359]/45 text-[11px] font-semibold text-[#E8C884] disabled:opacity-35 transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <Lightbulb className="w-3.5 h-3.5" />
+                      <Lightbulb className="w-3 h-3" />
                       <span>Hint{progressiveHint ? ` L${progressiveHint.level}` : ''}</span>
                     </button>
 
@@ -3269,11 +3405,11 @@ export default function App() {
                         config.mode === 'opening' ||
                         isOfficialDailyRun
                       }
-                      title="Undo move (Z)"
+                      title="Undo (Z)"
                       aria-label="Undo move"
-                      className="p-2 rounded-lg text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 disabled:opacity-30 transition-colors cursor-pointer"
+                      className="p-1.5 rounded-md text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 disabled:opacity-30 transition-colors cursor-pointer"
                     >
-                      <Undo2 className="w-4 h-4" />
+                      <Undo2 className="w-3.5 h-3.5" />
                     </button>
 
                     <button
@@ -3286,20 +3422,20 @@ export default function App() {
                         config.mode === 'opening' ||
                         isOfficialDailyRun
                       }
-                      title="Redo move"
+                      title="Redo"
                       aria-label="Redo move"
-                      className="p-2 rounded-lg text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 disabled:opacity-30 transition-colors cursor-pointer"
+                      className="p-1.5 rounded-md text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 disabled:opacity-30 transition-colors cursor-pointer"
                     >
-                      <Redo2 className="w-4 h-4" />
+                      <Redo2 className="w-3.5 h-3.5" />
                     </button>
 
                     <button
                       type="button"
                       onClick={handleCycleCamera}
-                      title="Cycle 3D camera angle (F)"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 transition-colors cursor-pointer whitespace-nowrap"
+                      title="Cycle 3D camera (F)"
+                      className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8 transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <Camera className="w-3.5 h-3.5" />
+                      <Camera className="w-3 h-3" />
                       <span className="hidden sm:inline capitalize">{CAMERA_CYCLE[cameraPresetIdx]}</span>
                     </button>
 
@@ -3307,20 +3443,20 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setCameraLocked((l) => !l)}
-                        title={cameraLocked ? 'Unlock camera orbit' : 'Lock camera view'}
+                        title={cameraLocked ? 'Unlock orbit' : 'Lock camera'}
                         aria-label={cameraLocked ? 'Unlock camera orbit' : 'Lock camera view'}
-                        className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                        className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                           cameraLocked
                             ? 'text-[#D4A359] bg-[#D4A359]/15'
                             : 'text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/8'
                         }`}
                       >
-                        {cameraLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                        {cameraLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
                       </button>
                     )}
 
-                    {/* Board Material Finish Swatches */}
-                    <div className="flex items-center gap-1 px-1.5 py-1 rounded-lg bg-[#171A24] border border-white/8 mx-0.5">
+                    {/* Compact Board Theme Swatches */}
+                    <div className="flex items-center gap-1 px-1 py-0.5 rounded-md bg-[#171A24] border border-white/8">
                       {BOARD_THEMES.map((t) => (
                         <button
                           key={t.id}
@@ -3328,7 +3464,7 @@ export default function App() {
                           onClick={() => setTheme(t.id)}
                           title={t.label}
                           aria-label={`Select ${t.label} theme`}
-                          className={`w-5 h-5 rounded-md overflow-hidden border transition-transform cursor-pointer ${
+                          className={`w-4 h-4 rounded overflow-hidden border transition-transform cursor-pointer ${
                             theme === t.id
                               ? 'border-[#D4A359] scale-110'
                               : 'border-white/20 opacity-75 hover:opacity-100'
@@ -3349,18 +3485,18 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => setConfirmAction('draw')}
-                            title="Offer / Agree Draw"
+                            title="Offer Draw"
                             aria-label="Offer Draw"
-                            className="p-2 rounded-lg text-[#9C9990] hover:text-[#F4F1EA] hover:bg-white/8 cursor-pointer"
+                            className="p-1.5 rounded-md text-[#9C9990] hover:text-[#F4F1EA] hover:bg-white/8 cursor-pointer"
                           >
                             <Handshake className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmAction('resign')}
-                            title="Resign Match"
+                            title="Resign"
                             aria-label="Resign Match"
-                            className="p-2 rounded-lg text-[#9C9990] hover:text-red-400 hover:bg-white/8 cursor-pointer"
+                            className="p-1.5 rounded-md text-[#9C9990] hover:text-red-400 hover:bg-white/8 cursor-pointer"
                           >
                             <Flag className="w-3.5 h-3.5" />
                           </button>
@@ -3371,6 +3507,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
+                          setControlsOpen(false);
                           if (config.mode === 'online') {
                             setShowGameOverModal(false);
                             setDrawerTab('online');
@@ -3379,16 +3516,16 @@ export default function App() {
                             startMatch(config);
                           }
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#D4A359] text-[#111216] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#D4A359] text-[#111216] text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                       >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        {config.mode === 'online' ? 'Online Lobby' : 'Rematch'}
+                        <RotateCcw className="w-3 h-3" />
+                        {config.mode === 'online' ? 'Lobby' : 'Rematch'}
                       </button>
                     )}
                   </div>
 
-                  {/* Zone C: On-Demand Studio Inspector Triggers */}
-                  <div className="flex items-center gap-1 bg-[#171A24] p-1 rounded-lg">
+                  {/* Compact Studio Drawer Triggers */}
+                  <div className="flex items-center gap-0.5 bg-[#171A24] p-0.5 rounded-md">
                     {(
                       [
                         { id: 'online', label: 'Online', icon: Globe },
@@ -3405,21 +3542,21 @@ export default function App() {
                           key={item.id}
                           type="button"
                           onClick={() => openInspectorTab(item.id)}
-                          className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                             isActive
                               ? 'bg-[#D4A359] text-[#111216] font-semibold'
                               : 'text-[#C8C4BA] hover:text-[#F4F1EA]'
                           }`}
                         >
-                          <Icon className="w-3.5 h-3.5" />
-                          <span className="hidden lg:inline">{item.label}</span>
+                          <Icon className="w-3 h-3" />
+                          <span className="hidden sm:inline">{item.label}</span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -3474,6 +3611,7 @@ export default function App() {
         puzzles={CURATED_PUZZLES}
         activePuzzleId={activePuzzle?.id ?? null}
         solvedPuzzleIds={solvedPuzzleIds}
+        puzzleSolvedDates={allPuzzleSolvedDates}
         puzzleRating={puzzleRating}
         puzzleStreak={puzzleStreak}
         onStartPuzzle={(puz) => {
@@ -3502,6 +3640,11 @@ export default function App() {
         onToggleShowCoordinates={() => {
           soundEngine.playUiClick();
           setShowCoordinates((v) => !v);
+        }}
+        animateMoves={animateMoves}
+        onToggleAnimateMoves={() => {
+          soundEngine.playUiClick();
+          setAnimateMoves((v) => !v);
         }}
         authUser={authUser}
         authLoading={authLoading}

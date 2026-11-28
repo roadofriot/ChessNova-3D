@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Chess, type Square } from 'chess.js';
 import type {
   BoardThemeId,
@@ -23,7 +24,9 @@ interface Board2DProps {
   threatOverlay: ThreatOverlay | null;
   showThreatMap: boolean;
   showCoordinates?: boolean;
+  reviewMode?: boolean;
   onSquareClick: (sq: Square) => void;
+  onBackgroundDoubleTap?: () => void;
 }
 
 const THEME_COLORS: Record<BoardThemeId, { light: string; dark: string; frame: string; coord: string }> = {
@@ -60,8 +63,11 @@ export function Board2D({
   threatOverlay,
   showThreatMap,
   showCoordinates = true,
+  reviewMode = false,
   onSquareClick,
+  onBackgroundDoubleTap,
 }: Board2DProps) {
+  const lastBgTapRef = useRef<{ ts: number; x: number; y: number }>({ ts: 0, x: 0, y: 0 });
   const chess = new Chess(fen);
   const colors = THEME_COLORS[theme];
 
@@ -74,9 +80,22 @@ export function Board2D({
   const hangingSet = new Set(showThreatMap ? (threatOverlay?.hangingSquares ?? []) : []);
 
   return (
-    <div className="w-full h-full flex items-center justify-center p-4 sm:p-8 select-none">
+    <div
+      onPointerUp={(e) => {
+        if (e.target !== e.currentTarget || !onBackgroundDoubleTap) return;
+        const now = performance.now();
+        const prev = lastBgTapRef.current;
+        if (now - prev.ts < 340 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 42) {
+          lastBgTapRef.current.ts = 0;
+          onBackgroundDoubleTap();
+        } else {
+          lastBgTapRef.current = { ts: now, x: e.clientX, y: e.clientY };
+        }
+      }}
+      className="w-full h-full flex items-center justify-center p-2.5 sm:p-5 select-none"
+    >
       <div
-        className="relative aspect-square w-full max-w-[min(74vh,720px)] rounded-xl p-3 sm:p-4 shadow-2xl border border-white/10"
+        className="relative aspect-square w-full max-w-[min(84vh,94vw,760px)] rounded-xl p-2 sm:p-3.5 shadow-2xl border border-white/10"
         style={{ backgroundColor: colors.frame }}
       >
         <div className="relative w-full h-full grid grid-cols-8 grid-rows-8 rounded-md overflow-hidden ring-1 ring-[#D4A359]/40">
@@ -86,7 +105,9 @@ export function Board2D({
               const isLight = (rIdx + cIdx) % 2 === 0;
               const piece = chess.get(sq);
               const isSelected = selectedSquare === sq;
-              const isLast = lastMove && (lastMove.from === sq || lastMove.to === sq);
+              const isLastFrom = lastMove?.from === sq;
+              const isLastTo = lastMove?.to === sq;
+              const isLast = isLastFrom || isLastTo;
               const isCheck = checkSquare === sq;
               const isLegal = legalSet.has(sq);
               const isCapture = captureSet.has(sq);
@@ -104,10 +125,19 @@ export function Board2D({
                   className="relative w-full h-full flex items-center justify-center focus-visible:outline-2 focus-visible:outline-[#D4A359] cursor-pointer"
                   style={{ backgroundColor: isLight ? colors.light : colors.dark }}
                 >
-                  {/* Last move highlight */}
-                  {isLast && (
-                    <span className="absolute inset-0 bg-[#D4A359]/35 pointer-events-none" />
-                  )}
+                  {/* Last move highlight (subtle staggered pulse during post-game review) */}
+                  {isLast &&
+                    (reviewMode ? (
+                      <span
+                        className={`absolute inset-0 pointer-events-none ${
+                          isLastTo
+                            ? 'bg-[#F5C86B]/45 review-move-pulse-to'
+                            : 'bg-[#E5B869]/32 review-move-pulse-from'
+                        }`}
+                      />
+                    ) : (
+                      <span className="absolute inset-0 bg-[#D4A359]/35 pointer-events-none" />
+                    ))}
 
                   {/* Threat map overlays */}
                   {isAttacked && (

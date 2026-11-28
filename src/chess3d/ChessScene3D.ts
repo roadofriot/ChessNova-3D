@@ -43,6 +43,7 @@ export interface BoardVisualState {
   ghostPiece: GhostPieceHint | null;
   threatOverlay: ThreatOverlay | null;
   showThreatMap: boolean;
+  reviewMode?: boolean;
   lastMoveAnimation?: {
     from: Square;
     to: Square;
@@ -92,6 +93,7 @@ const _mouseNdc = new THREE.Vector2();
 export class ChessScene3D {
   private container: HTMLElement;
   private onSquareClick: (sq: Square) => void;
+  private onBackgroundDoubleTap?: () => void;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -126,6 +128,7 @@ export class ChessScene3D {
 
   private raycaster = new THREE.Raycaster();
   private pointerDownPos = { x: 0, y: 0, button: 0 };
+  private lastEmptyTap = { ts: 0, x: 0, y: 0 };
   private lastHoverCheck = 0;
 
   private cameraTransition: {
@@ -142,6 +145,7 @@ export class ChessScene3D {
   private titleOrbitAngle = 0.55;
   private cameraLocked = false;
   private showCoordinates = true;
+  private animateMoves = true;
   private disposed = false;
 
   private frameId = 0;
@@ -152,18 +156,32 @@ export class ChessScene3D {
   private envRT: THREE.WebGLRenderTarget | null = null;
   private sharedHighlightMats: THREE.Material[] = [];
   private sharedHighlightGeos: THREE.BufferGeometry[] = [];
+  private reviewPulseMeshes: {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    baseOpacity: number;
+    ampOpacity: number;
+    phaseOffset: number;
+    isRing?: boolean;
+  }[] = [];
+  private reviewPulseClock = 0;
+  private lastReviewedMoveKey = '';
   private resizeObserver: ResizeObserver;
 
   constructor(
     container: HTMLElement,
     onSquareClick: (sq: Square) => void,
     initialTheme: BoardThemeId = 'walnut',
-    initialShowCoordinates = true
+    initialShowCoordinates = true,
+    onBackgroundDoubleTap?: () => void,
+    initialAnimateMoves = true
   ) {
     this.container = container;
     this.onSquareClick = onSquareClick;
+    this.onBackgroundDoubleTap = onBackgroundDoubleTap;
     this.currentTheme = initialTheme;
     this.showCoordinates = initialShowCoordinates;
+    this.animateMoves = initialAnimateMoves;
 
     this.isSoftwareGl = (() => {
       const gl = document.createElement('canvas').getContext('webgl2');
@@ -807,6 +825,18 @@ export class ChessScene3D {
     this.requestRender();
   }
 
+  public setAnimateMoves(enabled: boolean): void {
+    this.animateMoves = enabled;
+    if (!enabled && this.animations.length > 0) {
+      for (const anim of this.animations) {
+        anim.group.position.copy(anim.endPos);
+        anim.onDone?.();
+      }
+      this.animations = [];
+      this.requestRender();
+    }
+  }
+
   public setTitleShowcase(active: boolean): void {
     const wasShowcase = this.isTitleShowcase;
     this.isTitleShowcase = active;
@@ -915,24 +945,35 @@ export class ChessScene3D {
         this.activePieces.set(animInfo.to, moving);
         this.assignSquareUserData(moving.group, animInfo.to);
 
-        const startPos = moving.group.position.clone();
         const endPos = squareToWorld(animInfo.to, BOARD_TOP_Y);
-        const peak = moving.type === 'n' ? 1.15 : 0.42;
-        this.enqueueAnim(moving.group, startPos, endPos, peak, 0.28);
+        if (this.animateMoves) {
+          const startPos = moving.group.position.clone();
+          const peak = moving.type === 'n' ? 1.15 : 0.42;
+          this.enqueueAnim(moving.group, startPos, endPos, peak, 0.28);
+        } else {
+          this.animations = this.animations.filter((a) => a.group !== moving.group);
+          moving.group.position.copy(endPos);
+        }
 
-        // Simultaneous castling rook animation
+        // Simultaneous castling rook transition (fluid or instant)
         if (animInfo.castleRook && this.activePieces.has(animInfo.castleRook.from)) {
           const rook = this.activePieces.get(animInfo.castleRook.from)!;
           this.activePieces.delete(animInfo.castleRook.from);
           this.activePieces.set(animInfo.castleRook.to, rook);
           this.assignSquareUserData(rook.group, animInfo.castleRook.to);
-          this.enqueueAnim(
-            rook.group,
-            rook.group.position.clone(),
-            squareToWorld(animInfo.castleRook.to, BOARD_TOP_Y),
-            0.55,
-            0.32
-          );
+          const rookEndPos = squareToWorld(animInfo.castleRook.to, BOARD_TOP_Y);
+          if (this.animateMoves) {
+            this.enqueueAnim(
+              rook.group,
+              rook.group.position.clone(),
+              rookEndPos,
+              0.55,
+              0.32
+            );
+          } else {
+            this.animations = this.animations.filter((a) => a.group !== rook.group);
+            rook.group.position.copy(rookEndPos);
+          }
         }
 
         // Sanity-verify piece count matches FEN (prevents any desync on undo/rapid moves)
@@ -968,8 +1009,8 @@ export class ChessScene3D {
         this.pieceRoot.add(group);
         this.activePieces.set(sq, { group, type: cell.type, color: cell.color });
 
-        // Gentle vertical drop-in highlight on promoted piece
-        if (animInfo?.isPromotion && animInfo.to === sq) {
+        // Gentle vertical drop-in highlight on promoted piece when animations are enabled
+        if (this.animateMoves && animInfo?.isPromotion && animInfo.to === sq) {
           group.position.y = BOARD_TOP_Y + 0.9;
           this.enqueueAnim(group, group.position.clone(), pos, 0.15, 0.32);
         }
@@ -1050,6 +1091,7 @@ export class ChessScene3D {
   }
 
   private rebuildHighlights(state: BoardVisualState): void {
+    this.reviewPulseMeshes = [];
     this.clearGroup(this.highlightRoot);
 
     const addSquareOverlay = (sq: Square, colorHex: number, opacity: number, yOffset = 0.008) => {
@@ -1068,6 +1110,7 @@ export class ChessScene3D {
       const pos = squareToWorld(sq, BOARD_TOP_Y + yOffset);
       mesh.position.copy(pos);
       this.highlightRoot.add(mesh);
+      return { mesh, mat };
     };
 
     const addRing = (
@@ -1091,6 +1134,7 @@ export class ChessScene3D {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.copy(squareToWorld(sq, BOARD_TOP_Y + yOffset));
       this.highlightRoot.add(mesh);
+      return { mesh, mat };
     };
 
     // Threat map overlays (optional toggle)
@@ -1107,10 +1151,57 @@ export class ChessScene3D {
       });
     }
 
-    // Last move subtle amber highlight
+    // Last move subtle amber highlight (with gentle breathing pulse in post-game review)
     if (state.lastMove) {
-      addSquareOverlay(state.lastMove.from, 0xd4a359, 0.24, 0.007);
-      addSquareOverlay(state.lastMove.to, 0xd4a359, 0.34, 0.007);
+      if (state.reviewMode) {
+        const moveKey = `${state.lastMove.from}-${state.lastMove.to}-${state.fen}`;
+        if (moveKey !== this.lastReviewedMoveKey) {
+          this.lastReviewedMoveKey = moveKey;
+          this.reviewPulseClock = 0;
+        }
+        const fromTile = addSquareOverlay(state.lastMove.from, 0xe5b869, 0.28, 0.007);
+        const fromRing = addRing(state.lastMove.from, 0.39, 0.455, 0xf3d28b, 0.52, 0.012);
+        const toTile = addSquareOverlay(state.lastMove.to, 0xf5c86b, 0.38, 0.008);
+        const toRing = addRing(state.lastMove.to, 0.39, 0.47, 0xfde68a, 0.72, 0.013);
+        this.reviewPulseMeshes.push(
+          {
+            mesh: fromTile.mesh,
+            mat: fromTile.mat,
+            baseOpacity: 0.22,
+            ampOpacity: 0.16,
+            phaseOffset: 0,
+          },
+          {
+            mesh: fromRing.mesh,
+            mat: fromRing.mat,
+            baseOpacity: 0.36,
+            ampOpacity: 0.28,
+            phaseOffset: 0,
+            isRing: true,
+          },
+          {
+            mesh: toTile.mesh,
+            mat: toTile.mat,
+            baseOpacity: 0.3,
+            ampOpacity: 0.2,
+            phaseOffset: 0.65,
+          },
+          {
+            mesh: toRing.mesh,
+            mat: toRing.mat,
+            baseOpacity: 0.5,
+            ampOpacity: 0.34,
+            phaseOffset: 0.65,
+            isRing: true,
+          }
+        );
+      } else {
+        this.lastReviewedMoveKey = '';
+        addSquareOverlay(state.lastMove.from, 0xd4a359, 0.24, 0.007);
+        addSquareOverlay(state.lastMove.to, 0xd4a359, 0.34, 0.007);
+      }
+    } else {
+      this.lastReviewedMoveKey = '';
     }
 
     // Progressive hint origin & target square highlights
@@ -1256,7 +1347,19 @@ export class ChessScene3D {
 
     const sq = this.pickSquareFromEvent(e.clientX, e.clientY);
     if (sq) {
+      this.lastEmptyTap.ts = 0;
       this.onSquareClick(sq);
+      return;
+    }
+
+    // Double-tap outside the 64 squares toggles the controls popup cleanly
+    const now = performance.now();
+    const tapDist = Math.hypot(e.clientX - this.lastEmptyTap.x, e.clientY - this.lastEmptyTap.y);
+    if (now - this.lastEmptyTap.ts < 340 && tapDist < 42) {
+      this.lastEmptyTap.ts = 0;
+      this.onBackgroundDoubleTap?.();
+    } else {
+      this.lastEmptyTap = { ts: now, x: e.clientX, y: e.clientY };
     }
   };
 
@@ -1453,18 +1556,32 @@ export class ChessScene3D {
       }
     }
 
-    // 4. Gentle tactile lift for selected piece
+    // 4. Tactile lift for selected piece (fluid damp or instant snap)
     this.activePieces.forEach((entry, sq) => {
       const isAnimating = this.animations.some((a) => a.group === entry.group);
       if (isAnimating) return;
       const targetY = sq === this.selectedSquare ? BOARD_TOP_Y + 0.18 : BOARD_TOP_Y;
-      if (Math.abs(entry.group.position.y - targetY) > 0.003) {
+      if (this.animateMoves && Math.abs(entry.group.position.y - targetY) > 0.003) {
         entry.group.position.y = THREE.MathUtils.damp(entry.group.position.y, targetY, 14, dt);
         activeMotion = true;
       } else {
         entry.group.position.y = targetY;
       }
     });
+
+    // 5. Subtle origin-to-destination breathing pulse on last-move squares during post-game review
+    if (this.reviewPulseMeshes.length > 0 && !this.isSoftwareGl) {
+      this.reviewPulseClock += dt;
+      for (const item of this.reviewPulseMeshes) {
+        const wave = 0.5 + 0.5 * Math.sin(this.reviewPulseClock * 2.8 - item.phaseOffset);
+        item.mat.opacity = item.baseOpacity + item.ampOpacity * wave;
+        if (item.isRing) {
+          const s = 0.985 + 0.035 * wave;
+          item.mesh.scale.set(s, 1, s);
+        }
+      }
+      activeMotion = true;
+    }
 
     this.controls.update();
     return activeMotion;

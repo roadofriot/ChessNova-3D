@@ -299,6 +299,8 @@ export interface GameOverState {
 
 export interface AudioSettings {
   masterMuted: boolean;
+  masterVolume: number; // 0..1 overall audio gain
+  soundEffectsVolume: number; // 0..1 piece move & capture volume multiplier
   uiClicks: boolean;
   moveSounds: boolean;
   gameEndFanfare: boolean;
@@ -309,6 +311,8 @@ export interface AudioSettings {
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   masterMuted: false,
+  masterVolume: 1.0,
+  soundEffectsVolume: 0.85,
   uiClicks: true,
   moveSounds: true,
   gameEndFanfare: true,

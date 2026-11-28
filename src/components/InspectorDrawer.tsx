@@ -22,6 +22,7 @@ import {
   Unlock,
   Globe,
   Hash,
+  Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -85,6 +86,7 @@ interface InspectorDrawerProps {
   puzzles: ChessPuzzle[];
   activePuzzleId: string | null;
   solvedPuzzleIds: string[];
+  puzzleSolvedDates: string[];
   puzzleRating: number;
   puzzleStreak: number;
   onStartPuzzle: (puzzle: ChessPuzzle) => void;
@@ -100,6 +102,8 @@ interface InspectorDrawerProps {
   onToggleCameraLock: () => void;
   showCoordinates: boolean;
   onToggleShowCoordinates: () => void;
+  animateMoves: boolean;
+  onToggleAnimateMoves: () => void;
   // Online Multiplayer, Auth & Rankings
   authUser: User | null;
   authLoading: boolean;
@@ -187,6 +191,7 @@ export function InspectorDrawer({
   puzzles,
   activePuzzleId,
   solvedPuzzleIds,
+  puzzleSolvedDates,
   puzzleRating,
   puzzleStreak,
   onStartPuzzle,
@@ -201,6 +206,8 @@ export function InspectorDrawer({
   onToggleCameraLock,
   showCoordinates,
   onToggleShowCoordinates,
+  animateMoves,
+  onToggleAnimateMoves,
   authUser,
   authLoading,
   isOnlineNetwork,
@@ -383,6 +390,11 @@ export function InspectorDrawer({
             onOpenExistingMatch={onOpenExistingMatch}
             onAbortWaitingMatch={onAbortWaitingMatch}
             onReplayOnlineMatch={onReplayOnlineMatch}
+            puzzleSolvedDates={puzzleSolvedDates}
+            dailyDateKey={dailyDateKey}
+            puzzleRating={puzzleRating}
+            solvedPuzzlesCount={solvedPuzzleIds.length}
+            onStartDailyPuzzle={onStartDailyPuzzle}
           />
         )}
         {/* TAB 1: AI COACH & PROGRESSIVE HINTS */}
@@ -967,12 +979,12 @@ export function InspectorDrawer({
                   </p>
                 </div>
                 <span className="text-[11px] font-mono-tabular text-[#D4A359]">
-                  {audioSettings.masterMuted ? 'MUTED' : 'ACTIVE'}
+                  {audioSettings.masterMuted ? 'MUTED' : 'ENABLED'}
                 </span>
               </div>
 
-              {/* Master Audio Switch */}
-              <div className="flex items-center justify-between p-3 rounded-lg bg-[#161923] border border-white/10">
+              {/* Dedicated Sound Enabled Toggle (mutes all audio without altering volume sliders) */}
+              <div className="flex items-center justify-between gap-2 p-3 rounded-lg bg-[#161923] border border-[#D4A359]/30">
                 <div className="flex items-center gap-2.5 min-w-0">
                   {audioSettings.masterMuted ? (
                     <VolumeX className="w-4 h-4 text-[#9C9990] shrink-0" />
@@ -980,9 +992,9 @@ export function InspectorDrawer({
                     <Volume2 className="w-4 h-4 text-[#D4A359] shrink-0" />
                   )}
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[#F4F1EA]">Master Sound</div>
-                    <div className="text-[11px] text-[#9C9990]">
-                      Enable or silence all audio output
+                    <div className="text-xs font-semibold text-[#F4F1EA]">Sound Enabled</div>
+                    <div className="text-[11px] text-[#9C9990] leading-snug">
+                      Quickly silence all audio output without changing individual volumes
                     </div>
                   </div>
                 </div>
@@ -990,7 +1002,7 @@ export function InspectorDrawer({
                   type="button"
                   role="switch"
                   aria-checked={!audioSettings.masterMuted}
-                  aria-label="Toggle Master Sound"
+                  aria-label="Sound Enabled"
                   onClick={() => {
                     const next = { ...audioSettings, masterMuted: !audioSettings.masterMuted };
                     onUpdateAudioSettings(next);
@@ -1007,6 +1019,138 @@ export function InspectorDrawer({
                   />
                 </button>
               </div>
+
+              {/* Master Volume Slider (preserved independently when Sound Enabled is toggled off) */}
+              {(() => {
+                const masterPct = Math.round(
+                  Math.max(0, Math.min(1, audioSettings.masterVolume ?? 1)) * 100
+                );
+                return (
+                  <div
+                    className={`p-3 rounded-lg bg-[#161923] border border-white/10 space-y-1.5 transition-opacity ${
+                      audioSettings.masterMuted ? 'opacity-45' : 'opacity-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <label
+                        htmlFor="slider-masterVolume"
+                        className="text-xs font-medium text-[#F4F1EA]"
+                      >
+                        Master Volume
+                      </label>
+                      <span className="text-[11px] font-mono-tabular text-[#D4A359]">
+                        {masterPct}%
+                      </span>
+                    </div>
+                    <div className="relative flex items-center h-5">
+                      <div className="w-full h-1.5 rounded-full bg-[#242836] overflow-hidden pointer-events-none">
+                        <div
+                          className="h-full bg-[#D4A359]"
+                          style={{ width: `${masterPct}%` }}
+                        />
+                      </div>
+                      <input
+                        id="slider-masterVolume"
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={masterPct}
+                        onChange={(e) => {
+                          const nextVal = Number(e.target.value) / 100;
+                          onUpdateAudioSettings({
+                            ...audioSettings,
+                            masterVolume: nextVal,
+                          });
+                        }}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                        aria-label="Master Volume"
+                      />
+                      <span
+                        className="pointer-events-none absolute w-3.5 h-3.5 rounded-full bg-[#F4F1EA] border-2 border-[#D4A359] shadow"
+                        style={{ left: `calc(${masterPct}% - 7px)` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Dedicated Sound Effects Volume Slider (Piece Moves & Captures) */}
+              {(() => {
+                const sfxPct = Math.round(
+                  Math.max(0, Math.min(1, audioSettings.soundEffectsVolume ?? 0.85)) * 100
+                );
+                const sfxDisabled =
+                  audioSettings.masterMuted || !audioSettings.moveSounds || sfxPct === 0;
+                return (
+                  <div
+                    className={`p-3 rounded-lg bg-[#161923] border border-[#D4A359]/25 space-y-2 transition-opacity ${
+                      audioSettings.masterMuted ? 'opacity-45' : 'opacity-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <label
+                          htmlFor="slider-soundEffectsVolume"
+                          className="text-xs font-semibold text-[#F4F1EA] block"
+                        >
+                          Sound Effects
+                        </label>
+                        <p className="text-[11px] text-[#9C9990] leading-snug">
+                          Piece move &amp; capture volume, separate from master volume
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[11px] font-mono-tabular text-[#D4A359] w-9 text-right">
+                          {sfxPct}%
+                        </span>
+                        <button
+                          type="button"
+                          disabled={sfxDisabled}
+                          onClick={() => soundEngine.playSoundEffectsTest()}
+                          title="Test Sound Effects"
+                          aria-label="Test Sound Effects"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1E2230] hover:bg-[#2A3042] disabled:opacity-35 text-[11px] font-medium text-[#F4F1EA] border border-white/10 cursor-pointer"
+                        >
+                          <Play className="w-2.5 h-2.5 text-[#D4A359]" />
+                          <span>Test</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="relative flex items-center h-5">
+                      <div className="w-full h-1.5 rounded-full bg-[#242836] overflow-hidden pointer-events-none">
+                        <div
+                          className="h-full bg-[#D4A359]"
+                          style={{ width: `${sfxPct}%` }}
+                        />
+                      </div>
+                      <input
+                        id="slider-soundEffectsVolume"
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={sfxPct}
+                        onChange={(e) => {
+                          const nextVal = Number(e.target.value) / 100;
+                          onUpdateAudioSettings({
+                            ...audioSettings,
+                            soundEffectsVolume: nextVal,
+                            moveSounds: nextVal > 0 ? true : audioSettings.moveSounds,
+                          });
+                        }}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                        aria-label="Sound Effects volume"
+                      />
+                      <span
+                        className="pointer-events-none absolute w-3.5 h-3.5 rounded-full bg-[#F4F1EA] border-2 border-[#D4A359] shadow"
+                        style={{ left: `calc(${sfxPct}% - 7px)` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Individual Move / Capture / Check Volume Sliders */}
               <div
@@ -1230,6 +1374,42 @@ export function InspectorDrawer({
                   <span
                     className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#101219] transition-transform ${
                       showCoordinates ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Piece Movement Animation Toggle */}
+              <div className="flex items-center justify-between p-3 rounded-lg bg-[#141720] border border-white/8 gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Zap className="w-4 h-4 text-[#D4A359] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-medium text-[#F4F1EA]">
+                        Toggle Piece Movement Animation
+                      </span>
+                      <span className="text-[10px] font-mono-tabular text-[#D4A359]">
+                        {animateMoves ? 'FLUID' : 'INSTANT'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[#9C9990] leading-snug">
+                      Choose fluid piece transitions or instant move placement for faster play
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={animateMoves}
+                  aria-label="Toggle Piece Movement Animation"
+                  onClick={onToggleAnimateMoves}
+                  className={`relative w-10 h-5 rounded-full transition-colors cursor-pointer shrink-0 ${
+                    animateMoves ? 'bg-[#D4A359]' : 'bg-[#2A2E3B]'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#101219] transition-transform ${
+                      animateMoves ? 'translate-x-5' : 'translate-x-0'
                     }`}
                   />
                 </button>

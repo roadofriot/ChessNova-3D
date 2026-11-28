@@ -15,11 +15,18 @@ import {
   Crown,
   XCircle,
   Play,
+  Award,
+  CalendarDays,
+  Share2,
+  Download,
+  X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { TIME_CONTROLS, type OnlineMatchDoc, type PlayerProfile } from '../types/chess';
 import { getRankTier } from '../firebase/multiplayerService';
 import { soundEngine } from '../audio/soundEngine';
+import { computePuzzleStreakSummary } from '../utils/puzzleStreak';
+import { generateProfileShareCard, triggerImageDownload } from '../utils/profileShareCard';
 
 interface OnlineHubTabProps {
   authUser: User | null;
@@ -42,6 +49,12 @@ interface OnlineHubTabProps {
   onOpenExistingMatch: (match: OnlineMatchDoc) => void;
   onAbortWaitingMatch: (matchId: string) => Promise<void>;
   onReplayOnlineMatch: (match: OnlineMatchDoc) => void;
+  // Consecutive-day Puzzle Streak summary for Player Profile
+  puzzleSolvedDates: string[];
+  dailyDateKey: string;
+  puzzleRating: number;
+  solvedPuzzlesCount: number;
+  onStartDailyPuzzle: () => void;
 }
 
 type SubView = 'play' | 'rankings' | 'profile';
@@ -63,6 +76,11 @@ export function OnlineHubTab({
   onOpenExistingMatch,
   onAbortWaitingMatch,
   onReplayOnlineMatch,
+  puzzleSolvedDates,
+  dailyDateKey,
+  puzzleRating,
+  solvedPuzzlesCount,
+  onStartDailyPuzzle,
 }: OnlineHubTabProps) {
   const [subView, setSubView] = useState<SubView>('play');
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -79,6 +97,10 @@ export function OnlineHubTab({
   const [editingProfile, setEditingProfile] = useState<boolean>(false);
   const [draftName, setDraftName] = useState<string>(playerProfile?.displayName ?? '');
   const [draftBio, setDraftBio] = useState<string>(playerProfile?.bio ?? '');
+
+  // Shareable profile summary card image state
+  const [shareCard, setShareCard] = useState<{ dataUrl: string; filename: string } | null>(null);
+  const [shareDownloaded, setShareDownloaded] = useState<boolean>(false);
 
   const handleCopyCode = async (code: string) => {
     soundEngine.playUiClick();
@@ -171,6 +193,245 @@ export function OnlineHubTab({
     (m) => m.status === 'active' || m.status === 'waiting'
   );
   const finishedMyMatches = myMatches.filter((m) => m.status === 'finished');
+  const streakSummary = computePuzzleStreakSummary(puzzleSolvedDates, dailyDateKey);
+
+  const handleGenerateShareCard = () => {
+    soundEngine.playUiClick();
+    const peakOnline = playerProfile ? Math.max(playerProfile.peakRating, playerProfile.rating) : 0;
+    const highestRating = Math.max(peakOnline, puzzleRating);
+    const highestRatingSource =
+      playerProfile && peakOnline >= puzzleRating
+        ? 'Peak Online Elo Rating'
+        : 'Highest Tactical Puzzle Rating';
+    const rankLabel = playerProfile
+      ? getRankTier(highestRating).label
+      : streakSummary.currentTier?.title ?? 'Tactical Challenger';
+
+    const generated = generateProfileShareCard({
+      displayName: playerProfile?.displayName || 'ChessNova Player',
+      rankLabel,
+      highestRating,
+      highestRatingSource,
+      onlineRating: playerProfile ? playerProfile.rating : null,
+      puzzleRating,
+      wins: playerProfile?.wins,
+      draws: playerProfile?.draws,
+      losses: playerProfile?.losses,
+      solvedPuzzlesCount,
+      dateKey: dailyDateKey,
+      streak: streakSummary,
+    });
+    setShareCard(generated);
+    setShareDownloaded(false);
+  };
+
+  const handleDownloadShareCard = () => {
+    if (!shareCard) return;
+    soundEngine.playUiClick();
+    triggerImageDownload(shareCard.dataUrl, shareCard.filename);
+    setShareDownloaded(true);
+    window.setTimeout(() => setShareDownloaded(false), 2200);
+  };
+
+  const renderShareCardPreview = () => {
+    if (!shareCard) return null;
+    return (
+      <section
+        aria-label="Shareable Player Summary Card Preview"
+        className="hud-reveal-down p-3 rounded-lg bg-[#12151E] border border-[#D4A359]/45 space-y-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-[#F4F1EA]">
+            Profile Summary Card Ready
+          </div>
+          <button
+            type="button"
+            onClick={() => setShareCard(null)}
+            aria-label="Close share card preview"
+            className="p-1 rounded text-[#9C9990] hover:text-[#F4F1EA] hover:bg-white/8 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="rounded-md overflow-hidden border border-white/10 bg-[#0C0E14]">
+          <img
+            src={shareCard.dataUrl}
+            alt="Generated player profile summary card showing puzzle streak and highest rating"
+            className="w-full h-auto block"
+          />
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadShareCard}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-md bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-xs font-semibold transition-colors cursor-pointer"
+          >
+            {shareDownloaded ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                <span>Saved PNG</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Image (PNG)</span>
+              </>
+            )}
+          </button>
+        </div>
+      </section>
+    );
+  };
+
+  const renderPuzzleStreakCard = (showShareTrigger = false) => (
+    <section
+      aria-label="Puzzle Streak Summary"
+      className="p-3.5 rounded-lg bg-[#151822] border border-[#D4A359]/25 space-y-3"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-[#D4A359]/14 border border-[#D4A359]/35 flex items-center justify-center shrink-0">
+            <Flame className="w-4 h-4 text-[#D4A359]" />
+          </div>
+          <div className="min-w-0">
+            <h4 className="text-xs font-semibold text-[#F4F1EA]">Puzzle Streak</h4>
+            <p className="text-[11px] text-[#9C9990] leading-snug">
+              {streakSummary.solvedToday
+                ? 'Daily tactical goal complete'
+                : streakSummary.currentDays > 0
+                  ? 'Solve a puzzle today to extend your streak'
+                  : 'Solve a tactical puzzle to begin a daily streak'}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#101219] border border-white/10 text-[10px] font-medium text-[#E8C884]">
+            <Award className="w-3 h-3 text-[#D4A359]" />
+            <span>{streakSummary.currentTier ? streakSummary.currentTier.title : 'Initiate'}</span>
+          </span>
+          {showShareTrigger && (
+            <button
+              type="button"
+              onClick={handleGenerateShareCard}
+              title="Generate shareable summary card image"
+              aria-label="Share profile summary card"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D4A359]/16 hover:bg-[#D4A359]/28 border border-[#D4A359]/45 text-[10px] font-semibold text-[#E8C884] transition-colors cursor-pointer"
+            >
+              <Share2 className="w-3 h-3" />
+              <span>Share</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Consecutive Days Counter + Key Metrics */}
+      <div className="flex items-end justify-between gap-3 pt-0.5">
+        <div className="flex items-baseline gap-1.5">
+          <span className="text-2xl font-mono-tabular font-bold text-[#F4F1EA] leading-none">
+            {streakSummary.currentDays}
+          </span>
+          <span className="text-xs text-[#B8B4A9]">
+            {streakSummary.currentDays === 1 ? 'consecutive day' : 'consecutive days'}
+          </span>
+        </div>
+        <div className="text-right font-mono-tabular text-[11px] text-[#9C9990]">
+          <span>Best {streakSummary.bestDays}d</span>
+          <span className="mx-1.5 opacity-40">·</span>
+          <span className="text-[#D4A359]">{puzzleRating} Tact</span>
+        </div>
+      </div>
+
+      {/* Visual Progress Bar to Next Achievement Level */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="text-[#D6D2C9] font-medium">
+            {streakSummary.nextTier
+              ? `Next: ${streakSummary.nextTier.title}`
+              : 'All Streak Achievements Unlocked'}
+          </span>
+          <span className="font-mono-tabular text-[#D4A359]">
+            {streakSummary.nextTier
+              ? `${streakSummary.currentDays} / ${streakSummary.nextTier.daysRequired}d`
+              : `${streakSummary.currentDays}d`}
+          </span>
+        </div>
+        <div
+          role="progressbar"
+          aria-label="Progress to next puzzle streak achievement level"
+          aria-valuenow={streakSummary.progressPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="h-2 rounded-full bg-[#242836] overflow-hidden"
+        >
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-[#C08B3E] via-[#D4A359] to-[#F3D28B] transition-all duration-300"
+            style={{ width: `${streakSummary.progressPct}%` }}
+          />
+        </div>
+        <div className="flex items-center justify-between text-[10px] text-[#9C9990]">
+          <span>
+            {streakSummary.nextTier
+              ? `${streakSummary.daysToNextTier} ${
+                  streakSummary.daysToNextTier === 1 ? 'day' : 'days'
+                } to unlock ${streakSummary.nextTier.title}`
+              : 'Maximum achievement tier reached'}
+          </span>
+          <span className="font-mono-tabular">{streakSummary.progressPct}%</span>
+        </div>
+      </div>
+
+      {/* 7-Day Activity Strip */}
+      <div className="pt-2 border-t border-white/8 space-y-1.5">
+        <div className="flex items-center justify-between text-[10px] text-[#9C9990]">
+          <span className="inline-flex items-center gap-1">
+            <CalendarDays className="w-3 h-3 text-[#D4A359]" />
+            <span>Last 7 Days</span>
+          </span>
+          <span className="font-mono-tabular">{solvedPuzzlesCount} tactics solved</span>
+        </div>
+        <div className="grid grid-cols-7 gap-1">
+          {streakSummary.recent7Days.map((d) => (
+            <div
+              key={d.dateKey}
+              title={`${d.dateKey}${d.solved ? ' · Solved' : ''}`}
+              className={`flex flex-col items-center py-1 rounded border text-[10px] ${
+                d.solved
+                  ? 'bg-[#D4A359]/18 border-[#D4A359]/50 text-[#F4F1EA]'
+                  : d.isToday
+                    ? 'bg-[#101219] border-white/20 text-[#B8B4A9]'
+                    : 'bg-[#101219]/60 border-white/6 text-[#7D7A72]'
+              }`}
+            >
+              <span className="leading-none">{d.shortLabel.slice(0, 2)}</span>
+              <span className="mt-1 flex items-center justify-center h-3">
+                {d.solved ? (
+                  <Check className="w-3 h-3 text-[#D4A359]" />
+                ) : (
+                  <span className="w-1.5 h-1.5 rounded-full bg-white/15" />
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {!streakSummary.solvedToday && (
+        <button
+          type="button"
+          onClick={() => {
+            soundEngine.playUiClick();
+            onStartDailyPuzzle();
+          }}
+          className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-md bg-[#D4A359]/16 hover:bg-[#D4A359]/26 border border-[#D4A359]/45 text-[#E8C884] text-xs font-semibold transition-colors cursor-pointer"
+        >
+          <Play className="w-3 h-3" />
+          <span>Solve Today&apos;s Puzzle</span>
+        </button>
+      )}
+    </section>
+  );
 
   return (
     <div className="space-y-4">
@@ -192,41 +453,46 @@ export function OnlineHubTab({
         </div>
       </div>
 
-      {/* Signed-Out State: Google Sign-In Gate for Online Multiplayer */}
+      {/* Signed-Out State: Google Sign-In Gate + Local Puzzle Streak Summary */}
       {!authUser ? (
-        <section className="p-4 rounded-xl bg-[#151822] border border-[#D4A359]/30 space-y-3.5">
-          <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-lg bg-[#D4A359]/15 border border-[#D4A359]/40 flex items-center justify-center shrink-0">
-              <Globe className="w-4 h-4 text-[#D4A359]" />
+        <div className="space-y-4">
+          <section className="p-4 rounded-xl bg-[#151822] border border-[#D4A359]/30 space-y-3.5">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-[#D4A359]/15 border border-[#D4A359]/40 flex items-center justify-center shrink-0">
+                <Globe className="w-4 h-4 text-[#D4A359]" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-[#F4F1EA]">
+                  Online Multiplayer &amp; Global Rankings
+                </h3>
+                <p className="text-xs text-[#9C9990] leading-relaxed">
+                  Sign in with Google to challenge live opponents, track your official Elo rating,
+                  win/loss record, and climb the global leaderboard. Offline AI, Pass &amp; Play,
+                  and Tactical Drills remain available anytime.
+                </p>
+              </div>
             </div>
-            <div className="space-y-1">
-              <h3 className="text-sm font-semibold text-[#F4F1EA]">
-                Online Multiplayer &amp; Global Rankings
-              </h3>
-              <p className="text-xs text-[#9C9990] leading-relaxed">
-                Sign in with Google to challenge live opponents, track your official Elo rating,
-                win/loss record, and climb the global leaderboard. Offline AI, Pass &amp; Play,
-                and Tactical Drills remain available anytime.
-              </p>
-            </div>
-          </div>
 
-          {feedbackError && <p className="text-xs text-red-400">{feedbackError}</p>}
+            {feedbackError && <p className="text-xs text-red-400">{feedbackError}</p>}
 
-          <button
-            type="button"
-            disabled={authLoading || busyAction === 'signin' || !isOnlineNetwork}
-            onClick={handleSignIn}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] disabled:opacity-45 text-[#111216] text-xs font-semibold transition-colors cursor-pointer"
-          >
-            <LogIn className="w-4 h-4" />
-            <span>
-              {authLoading || busyAction === 'signin'
-                ? 'Connecting Google Account...'
-                : 'Continue with Google'}
-            </span>
-          </button>
-        </section>
+            <button
+              type="button"
+              disabled={authLoading || busyAction === 'signin' || !isOnlineNetwork}
+              onClick={handleSignIn}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] disabled:opacity-45 text-[#111216] text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>
+                {authLoading || busyAction === 'signin'
+                  ? 'Connecting Google Account...'
+                  : 'Continue with Google'}
+              </span>
+            </button>
+          </section>
+
+          {renderPuzzleStreakCard(true)}
+          {renderShareCardPreview()}
+        </div>
       ) : (
         <>
           {/* Compact Player Banner + Sub-View Tabs */}
@@ -658,10 +924,18 @@ export function OnlineHubTab({
                       </span>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="text-[11px] text-[#9C9990]">Peak · Global Rank</div>
-                    <div className="text-xs font-mono-tabular text-[#F4F1EA] mt-1">
-                      {playerProfile.peakRating} · {myRankPosition > 0 ? `#${myRankPosition}` : 'Unranked'}
+                  <div className="flex flex-col items-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleGenerateShareCard}
+                      aria-label="Share profile summary card"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#D4A359]/18 hover:bg-[#D4A359]/30 border border-[#D4A359]/45 text-[11px] font-semibold text-[#E8C884] transition-colors cursor-pointer"
+                    >
+                      <Share2 className="w-3 h-3" />
+                      <span>Share</span>
+                    </button>
+                    <div className="text-[11px] font-mono-tabular text-[#9C9990]">
+                      Peak {playerProfile.peakRating} · {myRankPosition > 0 ? `#${myRankPosition}` : 'Unranked'}
                     </div>
                   </div>
                 </div>
@@ -710,6 +984,12 @@ export function OnlineHubTab({
                   </div>
                 </div>
               </section>
+
+              {/* Shareable Summary Card Preview & PNG Download */}
+              {renderShareCardPreview()}
+
+              {/* Consecutive-Day Puzzle Streak & Achievement Progress */}
+              {renderPuzzleStreakCard(false)}
 
               {/* Editable Display Name & Bio */}
               <section className="p-3.5 rounded-lg bg-[#151822] border border-white/8 space-y-2.5">

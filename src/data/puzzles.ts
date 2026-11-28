@@ -253,3 +253,38 @@ export function formatSolveDuration(ms: number): string {
   }
   return `${secs}.${tenths}s`;
 }
+
+export type PuzzleDifficulty = 'Easy' | 'Medium' | 'Hard';
+
+export interface PuzzleDifficultyMeta {
+  level: PuzzleDifficulty;
+  badgeClass: string;
+  dotClass: string;
+}
+
+/**
+ * Classifies puzzle challenge level (Easy, Medium, Hard) with consistent color-coded badge classes.
+ */
+export function getPuzzleDifficulty(
+  puzzle: Pick<ChessPuzzle, 'rating'>
+): PuzzleDifficultyMeta {
+  if (puzzle.rating >= 1200) {
+    return {
+      level: 'Hard',
+      badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-400/35',
+      dotClass: 'bg-rose-400',
+    };
+  }
+  if (puzzle.rating >= 1050) {
+    return {
+      level: 'Medium',
+      badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-400/35',
+      dotClass: 'bg-amber-400',
+    };
+  }
+  return {
+    level: 'Easy',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35',
+    dotClass: 'bg-emerald-400',
+  };
+}
