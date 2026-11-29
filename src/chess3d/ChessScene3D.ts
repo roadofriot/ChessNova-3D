@@ -149,7 +149,7 @@ export class ChessScene3D {
   private disposed = false;
 
   private frameId = 0;
-  private clock = new THREE.Clock();
+  private timer = new THREE.Timer();
   private renderBusy = false;
   private renderDirty = false;
   private lastFenRendered = '';
@@ -206,7 +206,7 @@ export class ChessScene3D {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.maxAnisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
 
     this.renderer.domElement.style.display = 'block';
@@ -301,6 +301,7 @@ export class ChessScene3D {
       this.renderer.compile(this.scene, this.camera);
     }
 
+    this.timer.connect(document);
     this.applyTheme(initialTheme);
     this.startLoop();
   }
@@ -1442,7 +1443,8 @@ export class ChessScene3D {
     this.frameId = requestAnimationFrame(() => {
       if (this.disposed) return;
       this.renderDirty = false;
-      const dt = Math.min(this.clock.getDelta(), 0.05);
+      this.timer.update();
+      const dt = Math.min(this.timer.getDelta(), 0.05);
       const stillAnimating = this.stepSimulation(dt);
       this.renderer.render(this.scene, this.camera);
       const done = () => {
@@ -1460,9 +1462,10 @@ export class ChessScene3D {
       this.requestRender();
       return;
     }
-    const tick = () => {
+    const tick = (ts?: number) => {
       if (this.disposed) return;
-      const dt = Math.min(this.clock.getDelta(), 0.05);
+      this.timer.update(ts);
+      const dt = Math.min(this.timer.getDelta(), 0.05);
       this.stepSimulation(dt);
       this.renderer.render(this.scene, this.camera);
       this.frameId = requestAnimationFrame(tick);
@@ -1591,6 +1594,7 @@ export class ChessScene3D {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
+    this.timer.dispose();
     this.resizeObserver.disconnect();
 
     const el = this.renderer.domElement;
