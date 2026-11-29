@@ -417,6 +417,66 @@ service cloud.firestore {
         );
 
       allow delete: if false;
+
+      // 3b. Real-Time Ranked Match Chat (Strict Two-Participant Isolation & Immutable Log)
+      function isValidMatchMessage(data, mId, msgId) {
+        return data.keys().hasOnly([
+            'messageId', 'matchId', 'senderUid', 'senderName',
+            'senderColor', 'text', 'participantUids', 'createdAt'
+          ])
+          && data.keys().hasAll([
+            'messageId', 'matchId', 'senderUid', 'senderName',
+            'senderColor', 'text', 'participantUids', 'createdAt'
+          ])
+          && data.messageId is string && data.messageId == msgId && isValidId(data.messageId)
+          && data.matchId is string && data.matchId == mId && isValidId(data.matchId)
+          && data.senderUid is string && data.senderUid == request.auth.uid && isValidId(data.senderUid)
+          && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 48
+          && data.senderColor is string && data.senderColor in ['w', 'b']
+          && data.text is string && data.text.size() >= 1 && data.text.size() <= 300
+          && data.participantUids is list
+          && data.participantUids.size() == 2
+          && data.participantUids[0] is string && isValidId(data.participantUids[0])
+          && data.participantUids[1] is string && isValidId(data.participantUids[1])
+          && data.participantUids[0] != data.participantUids[1]
+          && request.auth.uid in data.participantUids
+          && data.createdAt == request.time;
+      }
+
+      function hasValidParentMatchForChat(mId, data) {
+        let parent = get(/databases/$(database)/documents/matches/$(mId)).data;
+        return parent.status in ['active', 'finished']
+          && parent.whiteUid is string && parent.whiteUid.size() > 0
+          && parent.blackUid is string && parent.blackUid.size() > 0
+          && parent.whiteUid != parent.blackUid
+          && parent.whiteUid in data.participantUids
+          && parent.blackUid in data.participantUids
+          && (
+            (request.auth.uid == parent.whiteUid && data.senderColor == 'w')
+            || (request.auth.uid == parent.blackUid && data.senderColor == 'b')
+          );
+      }
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn()
+          && isValidId(matchId)
+          && isValidId(messageId)
+          && request.auth.uid in resource.data.participantUids;
+
+        allow list: if isSignedIn()
+          && isValidId(matchId)
+          && request.auth.uid in resource.data.participantUids;
+
+        allow create: if isVerifiedUser()
+          && isValidId(matchId)
+          && isValidId(messageId)
+          && isValidMatchMessage(incoming(), matchId, messageId)
+          && exists(/databases/$(database)/documents/matches/$(matchId))
+          && hasValidParentMatchForChat(matchId, incoming());
+
+        allow update: if false;
+        allow delete: if false;
+      }
     }
 
     // 4. Daily Tactical Puzzle Fastest-Solve Leaderboard (Once-per-day immutable solves, Zero PII)

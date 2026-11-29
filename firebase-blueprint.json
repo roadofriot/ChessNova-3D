@@ -422,6 +422,75 @@
         "isPublic",
         "solvedAt"
       ]
+    },
+    "MatchChatMessage": {
+      "title": "MatchChatMessage",
+      "description": "Immutable real-time chat message exchanged exclusively between the two participants of an online ranked chess match.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firestore document ID for the message."
+        },
+        "matchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent online match document ID."
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the participant sending the message."
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "description": "Public display name of the sender."
+        },
+        "senderColor": {
+          "type": "string",
+          "enum": ["w", "b"],
+          "description": "Side played by the sender in the parent match."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Plain-text chat message body."
+        },
+        "participantUids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "description": "Exact two-element list of parent match participant UIDs (whiteUid, blackUid) enabling zero-get secure list queries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was created."
+        }
+      },
+      "required": [
+        "messageId",
+        "matchId",
+        "senderUid",
+        "senderName",
+        "senderColor",
+        "text",
+        "participantUids",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -436,6 +505,10 @@
     "/matches/{matchId}": {
       "schema": { "$ref": "#/entities/OnlineMatch" },
       "description": "Live multiplayer chess rooms and finished online match history."
+    },
+    "/matches/{matchId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/MatchChatMessage" },
+      "description": "Real-time participant-only chat messages scoped to a specific online ranked match."
     },
     "/dailyPuzzleSolves/{solveId}": {
       "schema": { "$ref": "#/entities/DailyPuzzleSolve" },

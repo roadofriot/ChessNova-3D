@@ -5,9 +5,69 @@ import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from '../types/chess';
 
 export type SoundCategory = 'uiClicks' | 'moveSounds' | 'gameEndFanfare';
 
+interface WoodClackProfile {
+  name: string;
+  pitch: number;
+  startPitchMult: number;
+  endPitchMult: number;
+  bodyDecay: number;
+  filterFreq: number;
+  filterQ: number;
+  transientDuration: number;
+  transientDecay: number;
+  transientGain: number;
+  overtoneMult?: number;
+  overtoneGain?: number;
+}
+
+// Three distinct acoustic wood-clack variations for natural tactile piece placement
+const WOOD_CLACK_VARIATIONS: readonly WoodClackProfile[] = [
+  {
+    name: 'walnut-deep',
+    pitch: 172,
+    startPitchMult: 1.42,
+    endPitchMult: 0.52,
+    bodyDecay: 0.088,
+    filterFreq: 890,
+    filterQ: 1.85,
+    transientDuration: 0.036,
+    transientDecay: 0.19,
+    transientGain: 0.88,
+  },
+  {
+    name: 'maple-crisp',
+    pitch: 208,
+    startPitchMult: 1.54,
+    endPitchMult: 0.58,
+    bodyDecay: 0.074,
+    filterFreq: 1240,
+    filterQ: 2.35,
+    transientDuration: 0.031,
+    transientDecay: 0.15,
+    transientGain: 0.98,
+    overtoneMult: 2.68,
+    overtoneGain: 0.22,
+  },
+  {
+    name: 'ebony-knock',
+    pitch: 156,
+    startPitchMult: 1.35,
+    endPitchMult: 0.48,
+    bodyDecay: 0.068,
+    filterFreq: 1480,
+    filterQ: 2.75,
+    transientDuration: 0.026,
+    transientDecay: 0.13,
+    transientGain: 1.06,
+    overtoneMult: 3.12,
+    overtoneGain: 0.18,
+  },
+];
+
 class ChessSoundEngine {
   private ctx: AudioContext | null = null;
   private settings: AudioSettings = { ...DEFAULT_AUDIO_SETTINGS };
+  private lastMoveClackIndex = -1;
 
   public setSettings(next: AudioSettings): void {
     this.settings = { ...next };
@@ -60,6 +120,85 @@ class ChessSoundEngine {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  private pickRandomWoodClack(): WoodClackProfile {
+    const count = WOOD_CLACK_VARIATIONS.length;
+    let idx = Math.floor(Math.random() * count);
+    if (idx === this.lastMoveClackIndex && count > 1) {
+      idx = (idx + 1 + Math.floor(Math.random() * (count - 1))) % count;
+    }
+    this.lastMoveClackIndex = idx;
+    return WOOD_CLACK_VARIATIONS[idx];
+  }
+
+  private woodClackProfile(
+    category: SoundCategory,
+    profile: WoodClackProfile,
+    timeOffset = 0,
+    gainLevel = 0.3
+  ): void {
+    const scaledGain = gainLevel * this.getMasterGain();
+    if (scaledGain <= 0.0005) return;
+    const ctx = this.ensureContext(category);
+    if (!ctx) return;
+    const now = ctx.currentTime + timeOffset;
+
+    // Resonant hardwood body
+    const osc = ctx.createOscillator();
+    const oscGain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(profile.pitch * profile.startPitchMult, now);
+    osc.frequency.exponentialRampToValueAtTime(profile.pitch * profile.endPitchMult, now + 0.052);
+    oscGain.gain.setValueAtTime(scaledGain, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + profile.bodyDecay);
+    osc.connect(oscGain);
+    oscGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + profile.bodyDecay + 0.01);
+
+    // Optional upper wooden knock harmonic
+    if (profile.overtoneMult && profile.overtoneGain) {
+      const overtone = ctx.createOscillator();
+      const overtoneGain = ctx.createGain();
+      overtone.type = 'sine';
+      overtone.frequency.setValueAtTime(profile.pitch * profile.overtoneMult, now);
+      overtone.frequency.exponentialRampToValueAtTime(
+        profile.pitch * profile.overtoneMult * 0.72,
+        now + 0.032
+      );
+      overtoneGain.gain.setValueAtTime(scaledGain * profile.overtoneGain, now);
+      overtoneGain.gain.exponentialRampToValueAtTime(0.001, now + 0.042);
+      overtone.connect(overtoneGain);
+      overtoneGain.connect(ctx.destination);
+      overtone.start(now);
+      overtone.stop(now + 0.048);
+    }
+
+    // Filtered wooden surface impact transient
+    const bufferSize = Math.floor(ctx.sampleRate * profile.transientDuration);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      const decay = Math.exp(-i / (bufferSize * profile.transientDecay));
+      data[i] = (Math.random() * 2 - 1) * decay;
+    }
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(profile.filterFreq, now);
+    filter.Q.setValueAtTime(profile.filterQ, now);
+
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(scaledGain * profile.transientGain, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + profile.transientDuration);
+
+    noise.connect(filter);
+    filter.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(now);
   }
 
   private woodThock(
@@ -132,6 +271,40 @@ class ChessSoundEngine {
     osc.stop(now + 0.04);
   }
 
+  // Mechanical tournament chess-clock punch click
+  public playClockPunch(): void {
+    const master = this.getMasterGain();
+    const ctx = this.ensureContext('uiClicks');
+    if (!ctx || master <= 0.001) return;
+    const now = ctx.currentTime;
+
+    // Crisp plunger switch snap
+    const snap = ctx.createOscillator();
+    const snapGain = ctx.createGain();
+    snap.type = 'square';
+    snap.frequency.setValueAtTime(980, now);
+    snap.frequency.exponentialRampToValueAtTime(340, now + 0.022);
+    snapGain.gain.setValueAtTime(0.07 * master, now);
+    snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
+    snap.connect(snapGain);
+    snapGain.connect(ctx.destination);
+    snap.start(now);
+    snap.stop(now + 0.032);
+
+    // Damped lever bottom-out thud
+    const thud = ctx.createOscillator();
+    const thudGain = ctx.createGain();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(210, now + 0.014);
+    thud.frequency.exponentialRampToValueAtTime(95, now + 0.055);
+    thudGain.gain.setValueAtTime(0.11 * master, now + 0.014);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    thud.connect(thudGain);
+    thudGain.connect(ctx.destination);
+    thud.start(now + 0.014);
+    thud.stop(now + 0.07);
+  }
+
   public playSelect(): void {
     this.woodThock('uiClicks', 0, 320, 0.09);
   }
@@ -172,12 +345,13 @@ class ChessSoundEngine {
     osc.stop(now + 0.15);
   }
 
-  // Category: Move & Capture Sounds (controlled by Sound Effects slider + per-effect volumes)
+  // Category: Move & Capture Sounds (randomly picks from 3 wood-clack variations)
   public playMove(): void {
     const sfx = this.getSoundEffectsGain();
     const vol = Math.max(0, Math.min(1, this.settings.moveVolume)) * sfx;
     if (vol <= 0.001) return;
-    this.woodThock('moveSounds', 0, 185, 0.32 * vol);
+    const profile = this.pickRandomWoodClack();
+    this.woodClackProfile('moveSounds', profile, 0, 0.32 * vol);
   }
 
   public playCapture(): void {
@@ -193,7 +367,8 @@ class ChessSoundEngine {
     if (sfx <= 0.001) return;
     const moveVol = Math.max(0.25, Math.min(1, this.settings.moveVolume)) * sfx;
     const captureVol = Math.max(0.25, Math.min(1, this.settings.captureVolume)) * sfx;
-    this.woodThock('moveSounds', 0, 185, 0.32 * moveVol);
+    const profile = this.pickRandomWoodClack();
+    this.woodClackProfile('moveSounds', profile, 0, 0.32 * moveVol);
     this.woodThock('moveSounds', 0.19, 240, 0.28 * captureVol);
     this.woodThock('moveSounds', 0.235, 145, 0.38 * captureVol);
   }
@@ -202,8 +377,10 @@ class ChessSoundEngine {
     const sfx = this.getSoundEffectsGain();
     const vol = Math.max(0, Math.min(1, this.settings.moveVolume)) * sfx;
     if (vol <= 0.001) return;
-    this.woodThock('moveSounds', 0, 180, 0.3 * vol);
-    this.woodThock('moveSounds', 0.11, 210, 0.28 * vol);
+    const first = this.pickRandomWoodClack();
+    const second = this.pickRandomWoodClack();
+    this.woodClackProfile('moveSounds', first, 0, 0.3 * vol);
+    this.woodClackProfile('moveSounds', second, 0.11, 0.28 * vol);
   }
 
   public playCheck(): void {

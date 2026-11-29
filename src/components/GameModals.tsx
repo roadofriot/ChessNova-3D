@@ -1,6 +1,18 @@
 import { useState } from 'react';
 import type { Color, PieceSymbol } from 'chess.js';
-import { X, Trophy, RotateCcw, BarChart3, Play } from 'lucide-react';
+import {
+  X,
+  Trophy,
+  RotateCcw,
+  BarChart3,
+  Play,
+  User,
+  Users,
+  Bot,
+  Globe,
+  Hand,
+  Timer,
+} from 'lucide-react';
 import {
   DIFFICULTY_PROFILES,
   TIME_CONTROLS,
@@ -14,18 +26,35 @@ import { ChessPieceSVG } from './ChessPieceSVG';
 interface SetupModalProps {
   initialConfig: GameConfig;
   onStart: (config: GameConfig) => void;
+  onOpenOnline?: () => void;
   onClose: () => void;
 }
 
-export function NewGameModal({ initialConfig, onStart, onClose }: SetupModalProps) {
+export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: SetupModalProps) {
   const [mode, setMode] = useState<GameMode>(
     initialConfig.mode === 'online' ? 'ai' : initialConfig.mode
   );
   const [difficulty, setDifficulty] = useState<DifficultyId>(initialConfig.difficulty);
+  const [botWhiteDifficulty, setBotWhiteDifficulty] = useState<DifficultyId>(
+    initialConfig.botWhiteDifficulty ?? 'intermediate'
+  );
+  const [botBlackDifficulty, setBotBlackDifficulty] = useState<DifficultyId>(
+    initialConfig.botBlackDifficulty ?? 'advanced'
+  );
   const [sideChoice, setSideChoice] = useState<'w' | 'b' | 'random'>(initialConfig.playerColor);
   const [timeControlId, setTimeControlId] = useState<string>(initialConfig.timeControlId);
+  const [touchClockMode, setTouchClockMode] = useState<boolean>(
+    Boolean(initialConfig.touchClockMode)
+  );
+
+  const isTimed = timeControlId !== 'untimed';
 
   const handleLaunch = () => {
+    if (mode === 'online') {
+      onClose();
+      onOpenOnline?.();
+      return;
+    }
     const resolvedColor: Color =
       sideChoice === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : sideChoice;
     onStart({
@@ -33,6 +62,9 @@ export function NewGameModal({ initialConfig, onStart, onClose }: SetupModalProp
       difficulty,
       playerColor: resolvedColor,
       timeControlId,
+      botWhiteDifficulty,
+      botBlackDifficulty,
+      touchClockMode: isTimed && (mode === 'ai' || mode === 'local') ? touchClockMode : false,
     });
   };
 
@@ -50,7 +82,7 @@ export function NewGameModal({ initialConfig, onStart, onClose }: SetupModalProp
               Match Setup
             </h2>
             <p className="text-xs text-[#9C9990] mt-0.5">
-              Offline engine, local pass-and-play, tactical training, or open analysis
+              Single player, multiplayer, bot duels, touch chess clocks, or training
             </p>
           </div>
           <button
@@ -64,14 +96,56 @@ export function NewGameModal({ initialConfig, onStart, onClose }: SetupModalProp
         </div>
 
         <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto chess-scroll">
-          {/* Mode selector */}
-          <div>
-            <label className="block text-xs font-medium text-[#B8B4A9] mb-2">Game Mode</label>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {/* Primary Player Mode selector: Single, Multiple, Online, Bot */}
+          <div className="space-y-2.5">
+            <label className="block text-xs font-medium text-[#B8B4A9]">Players &amp; Mode</label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {(
                 [
-                  { id: 'ai', label: 'Solo vs AI' },
-                  { id: 'local', label: 'Pass & Play' },
+                  { id: 'ai', label: 'Single Player', sub: 'Human vs AI', icon: User },
+                  { id: 'local', label: 'Multiplayer', sub: '2P Local', icon: Users },
+                  { id: 'online', label: 'Online Ranked', sub: 'Live 2P', icon: Globe },
+                  { id: 'bot', label: 'Bot Player', sub: 'Bot vs Bot', icon: Bot },
+                ] as const
+              ).map((opt) => {
+                const Icon = opt.icon;
+                const active = mode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setMode(opt.id);
+                      if (opt.id === 'local' && timeControlId === 'untimed') {
+                        setTimeControlId('10+0');
+                      }
+                    }}
+                    className={`px-3 py-2.5 rounded-lg text-left border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#D4A359] text-[#111216] border-[#D4A359]'
+                        : 'bg-[#181B24] text-[#D6D2C9] border-white/10 hover:border-white/25'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="text-xs font-semibold truncate">{opt.label}</span>
+                    </div>
+                    <div
+                      className={`text-[10px] mt-0.5 ${
+                        active ? 'text-[#111216]/75 font-medium' : 'text-[#9C9990]'
+                      }`}
+                    >
+                      {opt.sub}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Secondary Study / Practice Modes */}
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
                   { id: 'opening', label: 'Openings' },
                   { id: 'puzzle', label: 'Puzzles' },
                   { id: 'analysis', label: 'Analysis' },
@@ -81,10 +155,10 @@ export function NewGameModal({ initialConfig, onStart, onClose }: SetupModalProp
                   key={opt.id}
                   type="button"
                   onClick={() => setMode(opt.id)}
-                  className={`px-3 py-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                     mode === opt.id
-                      ? 'bg-[#D4A359] text-[#111216] border-[#D4A359] font-semibold'
-                      : 'bg-[#181B24] text-[#D6D2C9] border-white/10 hover:border-white/25'
+                      ? 'bg-[#D4A359]/22 text-[#F4F1EA] border-[#D4A359]'
+                      : 'bg-[#151822] text-[#B8B4A9] border-white/8 hover:border-white/20 hover:text-[#F4F1EA]'
                   }`}
                 >
                   {opt.label}
@@ -93,11 +167,18 @@ export function NewGameModal({ initialConfig, onStart, onClose }: SetupModalProp
             </div>
           </div>
 
-          {/* Engine Difficulty (for Solo AI) */}
+          {mode === 'online' && (
+            <div className="p-3.5 rounded-lg bg-[#161923] border border-[#D4A359]/30 text-xs text-[#C8C4BA] leading-relaxed">
+              Launch the Online Ranked Multiplayer Hub to create a public or private room, join a
+              friend via room code, climb the global Elo leaderboard, and chat live during matches.
+            </div>
+          )}
+
+          {/* Engine Difficulty (for Single Player vs AI) */}
           {mode === 'ai' && (
             <div>
               <div className="flex items-baseline justify-between mb-2">
-                <label className="text-xs font-medium text-[#B8B4A9]">Engine Strength</label>
+                <label className="text-xs font-medium text-[#B8B4A9]">Bot Opponent Strength</label>
                 <span className="text-xs font-mono-tabular text-[#D4A359]">
                   Est. {DIFFICULTY_PROFILES[difficulty].elo} ELO · Depth {DIFFICULTY_PROFILES[difficulty].depth}
                 </span>
@@ -128,7 +209,62 @@ export function NewGameModal({ initialConfig, onStart, onClose }: SetupModalProp
             </div>
           )}
 
-          {/* Side selection */}
+          {/* Dual Bot Strengths (for Bot vs Bot Match) */}
+          {mode === 'bot' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3 rounded-lg bg-[#161923] border border-white/10 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#F4F1EA]">White Bot</span>
+                  <span className="font-mono-tabular text-[#D4A359]">
+                    {DIFFICULTY_PROFILES[botWhiteDifficulty].elo}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(Object.keys(DIFFICULTY_PROFILES) as DifficultyId[]).map((id) => (
+                    <button
+                      key={`w-${id}`}
+                      type="button"
+                      onClick={() => setBotWhiteDifficulty(id)}
+                      className={`px-2 py-1.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                        botWhiteDifficulty === id
+                          ? 'bg-[#D4A359]/20 border-[#D4A359] text-[#F4F1EA]'
+                          : 'bg-[#11141D] border-white/8 text-[#B8B4A9] hover:border-white/20'
+                      }`}
+                    >
+                      {DIFFICULTY_PROFILES[id].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#161923] border border-white/10 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#F4F1EA]">Black Bot</span>
+                  <span className="font-mono-tabular text-[#D4A359]">
+                    {DIFFICULTY_PROFILES[botBlackDifficulty].elo}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(Object.keys(DIFFICULTY_PROFILES) as DifficultyId[]).map((id) => (
+                    <button
+                      key={`b-${id}`}
+                      type="button"
+                      onClick={() => setBotBlackDifficulty(id)}
+                      className={`px-2 py-1.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                        botBlackDifficulty === id
+                          ? 'bg-[#D4A359]/20 border-[#D4A359] text-[#F4F1EA]'
+                          : 'bg-[#11141D] border-white/8 text-[#B8B4A9] hover:border-white/20'
+                      }`}
+                    >
+                      {DIFFICULTY_PROFILES[id].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Side selection (Single Player) */}
           {mode === 'ai' && (
             <div>
               <label className="block text-xs font-medium text-[#B8B4A9] mb-2">Play As</label>
@@ -158,26 +294,73 @@ export function NewGameModal({ initialConfig, onStart, onClose }: SetupModalProp
           )}
 
           {/* Time Control */}
-          {(mode === 'ai' || mode === 'local') && (
-            <div>
-              <label className="block text-xs font-medium text-[#B8B4A9] mb-2">Time Control</label>
-              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                {TIME_CONTROLS.map((tc) => (
-                  <button
-                    key={tc.id}
-                    type="button"
-                    onClick={() => setTimeControlId(tc.id)}
-                    className={`px-2.5 py-2 rounded-lg text-center border transition-colors cursor-pointer ${
-                      timeControlId === tc.id
-                        ? 'bg-[#D4A359]/18 border-[#D4A359] text-[#F4F1EA]'
-                        : 'bg-[#181B24] border-white/10 text-[#C8C4BA] hover:border-white/20'
-                    }`}
-                  >
-                    <div className="text-xs font-mono-tabular font-semibold">{tc.label}</div>
-                    <div className="text-[10px] text-[#9C9990]">{tc.category}</div>
-                  </button>
-                ))}
+          {(mode === 'ai' || mode === 'local' || mode === 'bot') && (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-[#B8B4A9] mb-2">Time Control</label>
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  {TIME_CONTROLS.map((tc) => (
+                    <button
+                      key={tc.id}
+                      type="button"
+                      onClick={() => setTimeControlId(tc.id)}
+                      className={`px-2.5 py-2 rounded-lg text-center border transition-colors cursor-pointer ${
+                        timeControlId === tc.id
+                          ? 'bg-[#D4A359]/18 border-[#D4A359] text-[#F4F1EA]'
+                          : 'bg-[#181B24] border-white/10 text-[#C8C4BA] hover:border-white/20'
+                      }`}
+                    >
+                      <div className="text-xs font-mono-tabular font-semibold">{tc.label}</div>
+                      <div className="text-[10px] text-[#9C9990]">{tc.category}</div>
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              {/* Touch Chess Clock Option (for timed Human play) */}
+              {isTimed && (mode === 'ai' || mode === 'local') && (
+                <div className="p-3 rounded-lg bg-[#161923] border border-white/10 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[#E6E2D8]">
+                      Chess Clock Mode
+                    </span>
+                    <span className="text-[10px] text-[#D4A359]">
+                      {touchClockMode ? 'Manual Tap After Move' : 'Automatic Switch'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTouchClockMode(false)}
+                      className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                        !touchClockMode
+                          ? 'bg-[#D4A359]/18 border-[#D4A359] text-[#F4F1EA]'
+                          : 'bg-[#11141D] border-white/10 text-[#B8B4A9] hover:border-white/20'
+                      }`}
+                    >
+                      <Timer className="w-3.5 h-3.5" />
+                      <span>Auto Clock</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTouchClockMode(true)}
+                      className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                        touchClockMode
+                          ? 'bg-[#D4A359]/18 border-[#D4A359] text-[#F4F1EA]'
+                          : 'bg-[#11141D] border-white/10 text-[#B8B4A9] hover:border-white/20'
+                      }`}
+                    >
+                      <Hand className="w-3.5 h-3.5" />
+                      <span>Touch Clock</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#9C9990]">
+                    {touchClockMode
+                      ? 'After moving a piece, tap your chess clock (or press Space) to stop your timer, add increment, and start your opponent’s turn.'
+                      : 'Clocks switch automatically as soon as each move is placed on the board.'}
+                  </p>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -196,7 +379,7 @@ export function NewGameModal({ initialConfig, onStart, onClose }: SetupModalProp
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A359] hover:bg-[#E3B66F] text-[#111216] text-xs font-semibold transition-colors cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            Start Match
+            {mode === 'online' ? 'Open Online Hub' : mode === 'bot' ? 'Start Bot Match' : 'Start Match'}
           </button>
         </div>
       </div>

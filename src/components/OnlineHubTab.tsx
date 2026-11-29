@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Globe,
   Trophy,
@@ -20,9 +20,16 @@ import {
   Share2,
   Download,
   X,
+  MessageSquare,
+  Send,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { TIME_CONTROLS, type OnlineMatchDoc, type PlayerProfile } from '../types/chess';
+import {
+  TIME_CONTROLS,
+  type MatchChatMessage,
+  type OnlineMatchDoc,
+  type PlayerProfile,
+} from '../types/chess';
 import { getRankTier } from '../firebase/multiplayerService';
 import { soundEngine } from '../audio/soundEngine';
 import { computePuzzleStreakSummary } from '../utils/puzzleStreak';
@@ -49,6 +56,9 @@ interface OnlineHubTabProps {
   onOpenExistingMatch: (match: OnlineMatchDoc) => void;
   onAbortWaitingMatch: (matchId: string) => Promise<void>;
   onReplayOnlineMatch: (match: OnlineMatchDoc) => void;
+  // Real-time Ranked Match Chat
+  matchMessages: MatchChatMessage[];
+  onSendMatchMessage: (text: string) => Promise<void>;
   // Consecutive-day Puzzle Streak summary for Player Profile
   puzzleSolvedDates: string[];
   dailyDateKey: string;
@@ -58,6 +68,16 @@ interface OnlineHubTabProps {
 }
 
 type SubView = 'play' | 'rankings' | 'profile';
+
+const QUICK_CHAT_PHRASES = ['GLHF!', 'Nice move!', 'Well played', 'GG!'] as const;
+
+function formatChatTime(ts: unknown): string {
+  if (!ts || typeof ts !== 'object') return 'now';
+  const maybe = ts as { toDate?: () => Date };
+  if (typeof maybe.toDate !== 'function') return 'now';
+  const d = maybe.toDate();
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 
 export function OnlineHubTab({
   authUser,
@@ -76,6 +96,8 @@ export function OnlineHubTab({
   onOpenExistingMatch,
   onAbortWaitingMatch,
   onReplayOnlineMatch,
+  matchMessages,
+  onSendMatchMessage,
   puzzleSolvedDates,
   dailyDateKey,
   puzzleRating,
@@ -93,10 +115,40 @@ export function OnlineHubTab({
   const [isPublicRoom, setIsPublicRoom] = useState<boolean>(true);
   const [joinCode, setJoinCode] = useState<string>('');
 
+  // Match Chat state
+  const [chatDraft, setChatDraft] = useState<string>('');
+  const [sendingChat, setSendingChat] = useState<boolean>(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
   // Profile editor state
   const [editingProfile, setEditingProfile] = useState<boolean>(false);
   const [draftName, setDraftName] = useState<string>(playerProfile?.displayName ?? '');
   const [draftBio, setDraftBio] = useState<string>(playerProfile?.bio ?? '');
+
+  useEffect(() => {
+    if (chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+  }, [matchMessages.length, activeOnlineMatch?.matchId]);
+
+  const handleSendChat = async (rawText?: string) => {
+    const textToSend = (rawText ?? chatDraft).trim();
+    if (!textToSend || sendingChat) return;
+    setSendingChat(true);
+    setChatError(null);
+    try {
+      soundEngine.playUiClick();
+      await onSendMatchMessage(textToSend);
+      if (rawText === undefined) {
+        setChatDraft('');
+      }
+    } catch {
+      setChatError('Could not deliver message. Check connection and try again.');
+    } finally {
+      setSendingChat(false);
+    }
+  };
 
   // Shareable profile summary card image state
   const [shareCard, setShareCard] = useState<{ dataUrl: string; filename: string } | null>(null);
@@ -619,6 +671,140 @@ export function OnlineHubTab({
                   </button>
                 </section>
               )}
+
+              {/* Real-Time Ranked Match Chat (Active or Finished Ranked Match) */}
+              {activeOnlineMatch &&
+                (activeOnlineMatch.status === 'active' ||
+                  activeOnlineMatch.status === 'finished') && (
+                  <section className="p-3.5 rounded-lg bg-[#151822] border border-[#D4A359]/35 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <MessageSquare className="w-3.5 h-3.5 text-[#D4A359] shrink-0" />
+                        <h4 className="text-xs font-semibold text-[#F4F1EA] truncate">
+                          Match Chat
+                        </h4>
+                        <span className="text-[10px] text-[#9C9990] truncate">
+                          · vs{' '}
+                          {authUser?.uid === activeOnlineMatch.whiteUid
+                            ? activeOnlineMatch.blackName
+                            : activeOnlineMatch.whiteName}
+                        </span>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
+                          activeOnlineMatch.status === 'active'
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/30'
+                            : 'bg-white/6 text-[#9C9990] border border-white/10'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            activeOnlineMatch.status === 'active'
+                              ? 'bg-emerald-400'
+                              : 'bg-[#9C9990]'
+                          }`}
+                        />
+                        {activeOnlineMatch.status === 'active' ? 'Live' : 'Post-Game'}
+                      </span>
+                    </div>
+
+                    {/* Message Stream */}
+                    <div
+                      ref={chatScrollRef}
+                      className="h-44 overflow-y-auto chess-scroll rounded-md bg-[#0E1017] border border-white/8 p-2.5 space-y-2"
+                    >
+                      {matchMessages.length === 0 ? (
+                        <div className="h-full flex flex-col items-center justify-center text-center px-3">
+                          <p className="text-[11px] text-[#9C9990]">
+                            Private real-time chat with your opponent.
+                          </p>
+                          <p className="text-[10px] text-[#6E6C66] mt-0.5">
+                            Say hello or tap a quick message below.
+                          </p>
+                        </div>
+                      ) : (
+                        matchMessages.map((msg) => {
+                          const isMine = msg.senderUid === authUser?.uid;
+                          return (
+                            <div
+                              key={msg.messageId}
+                              className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                            >
+                              <div className="flex items-center gap-1.5 mb-0.5 px-0.5">
+                                <span
+                                  className={`w-2 h-2 rounded-[2px] border ${
+                                    msg.senderColor === 'w'
+                                      ? 'bg-[#F4EFE3] border-white/40'
+                                      : 'bg-[#1F222B] border-[#D4A359]/70'
+                                  }`}
+                                />
+                                <span className="text-[10px] font-medium text-[#B8B4A9]">
+                                  {isMine ? 'You' : msg.senderName}
+                                </span>
+                                <span className="text-[9px] font-mono-tabular text-[#6E6C66]">
+                                  {formatChatTime(msg.createdAt)}
+                                </span>
+                              </div>
+                              <div
+                                className={`max-w-[85%] px-2.5 py-1.5 rounded-lg text-xs leading-relaxed break-words select-text ${
+                                  isMine
+                                    ? 'bg-[#D4A359]/20 border border-[#D4A359]/40 text-[#F4F1EA]'
+                                    : 'bg-[#191D28] border border-white/10 text-[#E6E2D8]'
+                                }`}
+                              >
+                                {msg.text}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Quick Sportsmanship Replies */}
+                    <div className="flex flex-wrap gap-1">
+                      {QUICK_CHAT_PHRASES.map((phrase) => (
+                        <button
+                          key={phrase}
+                          type="button"
+                          disabled={sendingChat || !isOnlineNetwork}
+                          onClick={() => handleSendChat(phrase)}
+                          className="px-2 py-1 rounded bg-[#1B1F2C] hover:bg-[#252A3B] border border-white/8 text-[10px] text-[#D6D2C9] hover:text-[#F4F1EA] disabled:opacity-40 transition-colors cursor-pointer"
+                        >
+                          {phrase}
+                        </button>
+                      ))}
+                    </div>
+
+                    {chatError && <p className="text-[11px] text-red-400">{chatError}</p>}
+
+                    {/* Composer */}
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleSendChat();
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        value={chatDraft}
+                        onChange={(e) => setChatDraft(e.target.value.slice(0, 300))}
+                        maxLength={300}
+                        placeholder="Message opponent..."
+                        disabled={sendingChat || !isOnlineNetwork}
+                        className="flex-1 min-w-0 rounded-md bg-[#0E1017] border border-white/12 px-2.5 py-1.5 text-xs text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={sendingChat || !chatDraft.trim() || !isOnlineNetwork}
+                        aria-label="Send chat message"
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md bg-[#D4A359] hover:bg-[#E2B56E] disabled:opacity-40 text-[#111216] text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  </section>
+                )}
 
               {/* Create Online Match */}
               <section className="p-3.5 rounded-lg bg-[#151822] border border-white/8 space-y-3">

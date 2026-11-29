@@ -1,6 +1,6 @@
 import type { Color, PieceSymbol, Square } from 'chess.js';
 
-export type GameMode = 'ai' | 'local' | 'puzzle' | 'opening' | 'analysis' | 'online';
+export type GameMode = 'ai' | 'local' | 'bot' | 'puzzle' | 'opening' | 'analysis' | 'online';
 
 export type DifficultyId =
   | 'beginner'
@@ -289,6 +289,9 @@ export interface GameConfig {
   difficulty: DifficultyId;
   playerColor: Color;
   timeControlId: string;
+  botWhiteDifficulty?: DifficultyId;
+  botBlackDifficulty?: DifficultyId;
+  touchClockMode?: boolean;
 }
 
 export interface GameOverState {
@@ -414,5 +417,17 @@ export interface LocalDailySolveRecord {
   mistakes: number;
   syncedToCloud: boolean;
 }
+
+export interface MatchChatMessage {
+  messageId: string;
+  matchId: string;
+  senderUid: string;
+  senderName: string;
+  senderColor: 'w' | 'b';
+  text: string;
+  participantUids: string[];
+  createdAt?: unknown;
+}
+
 
 

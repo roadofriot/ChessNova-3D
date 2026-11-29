@@ -31,6 +31,10 @@ import {
   GraduationCap,
   Trophy,
   Clock,
+  Pause,
+  Play,
+  Hand,
+  MessageSquare,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
@@ -49,6 +53,7 @@ import {
   type GameOverState,
   type GameReviewReport,
   type LocalDailySolveRecord,
+  type MatchChatMessage,
   type OnlineMatchDoc,
   type OpeningRepertoireLine,
   type PlayerProfile,
@@ -89,10 +94,12 @@ import {
   finishOnlineMatch,
   joinOnlineMatch,
   loadPrivateAccountPrefs,
+  sendMatchMessage,
   settleFinishedMatchForPlayer,
   submitOnlineMove,
   subscribeToLeaderboard,
   subscribeToMatch,
+  subscribeToMatchMessages,
   subscribeToMyMatches,
   subscribeToOpenMatches,
   subscribeToPlayerProfile,
@@ -419,11 +426,13 @@ export default function App() {
   const [lastMoveAnim, setLastMoveAnim] = useState<BoardVisualState['lastMoveAnimation']>(null);
   const [gameOver, setGameOver] = useState<GameOverState | null>(null);
   const [aiThinking, setAiThinking] = useState<boolean>(false);
+  const [botPaused, setBotPaused] = useState<boolean>(false);
 
-  // Clocks
+  // Clocks & Touch-to-Pass Chess Clock state
   const [clocks, setClocks] = useState<{ w: number; b: number }>(
     () => savedActiveSnapshot?.clocks ?? { w: 600, b: 600 }
   );
+  const [awaitingClockPunch, setAwaitingClockPunch] = useState<Color | null>(null);
 
   // Engine Analysis, Progressive Hints & Coach
   const [engineAnalysis, setEngineAnalysis] = useState<EngineAnalysisResult | null>(null);
@@ -484,6 +493,9 @@ export default function App() {
   const [activeOnlineMatch, setActiveOnlineMatch] = useState<OnlineMatchDoc | null>(null);
   const [onlineMovePending, setOnlineMovePending] = useState<boolean>(false);
   const [copiedRoomCode, setCopiedRoomCode] = useState<boolean>(false);
+  const [matchMessages, setMatchMessages] = useState<MatchChatMessage[]>([]);
+  const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const lastSeenMessageCountRef = useRef<number>(0);
 
   // Isolated 3D WebGL refs
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -618,6 +630,49 @@ export default function App() {
       settlingMatchIdsRef.current.delete(unsettled.matchId);
     });
   }, [myOnlineMatches, playerProfile, isOnlineNetwork]);
+
+  // Real-Time Ranked Match Chat subscription
+  const activeMatchStatus = activeOnlineMatch?.status ?? null;
+  useEffect(() => {
+    if (
+      !activeMatchId ||
+      !authUser ||
+      (activeMatchStatus !== 'active' && activeMatchStatus !== 'finished')
+    ) {
+      setMatchMessages([]);
+      setUnreadChatCount(0);
+      lastSeenMessageCountRef.current = 0;
+      return;
+    }
+
+    const unsub = subscribeToMatchMessages(activeMatchId, authUser.uid, (msgs) => {
+      setMatchMessages(msgs);
+      if (drawerOpen && drawerTab === 'online') {
+        lastSeenMessageCountRef.current = msgs.length;
+        setUnreadChatCount(0);
+      } else {
+        const delta = Math.max(0, msgs.length - lastSeenMessageCountRef.current);
+        if (delta > 0) {
+          const newest = msgs[msgs.length - 1];
+          if (newest && newest.senderUid !== authUser.uid) {
+            setUnreadChatCount((prev) => prev + delta);
+          }
+          lastSeenMessageCountRef.current = msgs.length;
+        }
+      }
+    });
+
+    return () => {
+      unsub();
+    };
+  }, [activeMatchId, activeMatchStatus, authUser, drawerOpen, drawerTab]);
+
+  useEffect(() => {
+    if (drawerOpen && drawerTab === 'online') {
+      setUnreadChatCount(0);
+      lastSeenMessageCountRef.current = matchMessages.length;
+    }
+  }, [drawerOpen, drawerTab, matchMessages.length]);
 
   // Subscribe to currently active online match document
   useEffect(() => {
@@ -1279,12 +1334,24 @@ export default function App() {
       else if (applied.captured) soundEngine.playCapture();
       else soundEngine.playMove();
 
-      // Apply Fischer clock increment
-      if (activeTimeControl.initialSeconds > 0 && activeTimeControl.incrementSeconds > 0) {
-        setClocks((prev) => ({
-          ...prev,
-          [applied!.color]: prev[applied!.color] + activeTimeControl.incrementSeconds,
-        }));
+      // Touch Clock vs Auto Clock handling for Fischer increment & turn handoff
+      const isTouchClockMatch =
+        Boolean(config.touchClockMode) &&
+        activeTimeControl.initialSeconds > 0 &&
+        (config.mode === 'local' ||
+          (config.mode === 'ai' && applied.color === config.playerColor));
+
+      if (isTouchClockMatch && !nextChess.isGameOver()) {
+        // Hold increment & keep mover's clock ticking until they physically tap their clock
+        setAwaitingClockPunch(applied.color);
+      } else {
+        setAwaitingClockPunch(null);
+        if (activeTimeControl.initialSeconds > 0 && activeTimeControl.incrementSeconds > 0) {
+          setClocks((prev) => ({
+            ...prev,
+            [applied!.color]: prev[applied!.color] + activeTimeControl.incrementSeconds,
+          }));
+        }
       }
 
       const nextHistory = [...sanHistory, applied.san];
@@ -1503,6 +1570,8 @@ export default function App() {
     },
     [
       config.mode,
+      config.playerColor,
+      config.touchClockMode,
       activeOnlineMatch,
       onlineMovePending,
       clocks.w,
@@ -1527,6 +1596,24 @@ export default function App() {
     ]
   );
 
+  // Touch Chess Clock punch handler: stops mover's clock, applies Fischer increment, starts opponent's turn
+  const handlePunchClock = useCallback(
+    (side?: Color) => {
+      if (!awaitingClockPunch || gameOver) return;
+      if (side && side !== awaitingClockPunch) return;
+      soundEngine.playClockPunch();
+      const punchedColor = awaitingClockPunch;
+      if (activeTimeControl.incrementSeconds > 0) {
+        setClocks((prev) => ({
+          ...prev,
+          [punchedColor]: prev[punchedColor] + activeTimeControl.incrementSeconds,
+        }));
+      }
+      setAwaitingClockPunch(null);
+    },
+    [awaitingClockPunch, gameOver, activeTimeControl.incrementSeconds]
+  );
+
   // Handle square interaction from 3D raycaster OR 2D board
   const handleSquareClick = useCallback(
     (sq: Square) => {
@@ -1545,6 +1632,9 @@ export default function App() {
           return;
         }
       }
+
+      // Block board moves during Bot vs Bot duels or while waiting for the previous player to touch the clock
+      if (config.mode === 'bot' || awaitingClockPunch !== null) return;
 
       // In AI mode, only allow human to move their assigned color
       if (config.mode === 'ai' && displayedChess.turn() !== config.playerColor) return;
@@ -1604,6 +1694,7 @@ export default function App() {
       controlsOpen,
       config.mode,
       config.playerColor,
+      awaitingClockPunch,
       activeOpening,
       openingStatus,
       activeOnlineMatch,
@@ -1751,28 +1842,41 @@ export default function App() {
     capturedByBlack,
   ]);
 
-  // Trigger AI Web Worker response when it's AI's turn
+  // Trigger AI Web Worker response for Single Player (vs AI) and Bot vs Bot duels
   useEffect(() => {
+    const isAiReplyTurn =
+      config.mode === 'ai' &&
+      displayedChess.turn() !== config.playerColor &&
+      awaitingClockPunch === null;
+    const isBotDuelTurn = config.mode === 'bot' && !botPaused;
+
     if (
       phase !== 'playing' ||
-      config.mode !== 'ai' ||
       gameOver ||
       isViewingHistory ||
-      displayedChess.turn() === config.playerColor
+      (!isAiReplyTurn && !isBotDuelTurn)
     ) {
       return;
     }
+
+    const activeDifficulty =
+      config.mode === 'bot'
+        ? displayedChess.turn() === 'w'
+          ? (config.botWhiteDifficulty ?? 'intermediate')
+          : (config.botBlackDifficulty ?? 'advanced')
+        : config.difficulty;
+    const minPacingMs = config.mode === 'bot' ? 520 : 280;
 
     const token = ++aiTurnTokenRef.current;
     setAiThinking(true);
     const startTs = performance.now();
 
     engineClient
-      .getAiMove(displayedFen, config.difficulty)
+      .getAiMove(displayedFen, activeDifficulty)
       .then((res) => {
         if (token !== aiTurnTokenRef.current) return;
         const elapsed = performance.now() - startTs;
-        const delay = Math.max(0, 280 - elapsed);
+        const delay = Math.max(0, minPacingMs - elapsed);
         window.setTimeout(() => {
           if (token !== aiTurnTokenRef.current) return;
           setAiThinking(false);
@@ -1788,7 +1892,11 @@ export default function App() {
     phase,
     config.mode,
     config.difficulty,
+    config.botWhiteDifficulty,
+    config.botBlackDifficulty,
     config.playerColor,
+    awaitingClockPunch,
+    botPaused,
     gameOver,
     isViewingHistory,
     displayedChess,
@@ -1834,25 +1942,28 @@ export default function App() {
     hideEngineAssist,
   ]);
 
-  // Chess Clocks tick (active during timed AI, Local, or live Online games after move 1)
+  // Chess Clocks tick (active during timed AI, Local, Bot, or live Online games after move 1)
   useEffect(() => {
     const isTimedOnline =
       config.mode === 'online' &&
       activeOnlineMatch?.status === 'active' &&
       activeOnlineMatch.initialSeconds > 0;
     const isTimedOffline =
-      (config.mode === 'ai' || config.mode === 'local') && activeTimeControl.initialSeconds > 0;
+      (config.mode === 'ai' || config.mode === 'local' || config.mode === 'bot') &&
+      activeTimeControl.initialSeconds > 0;
 
     if (
       phase !== 'playing' ||
       gameOver ||
+      (config.mode === 'bot' && botPaused) ||
       (!isTimedOffline && !isTimedOnline) ||
       sanHistory.length === 0
     ) {
       return;
     }
 
-    const turn = liveChess.turn();
+    // In Touch Clock mode, the player who just moved keeps losing time until they punch their clock
+    const turn: Color = awaitingClockPunch ?? liveChess.turn();
     let flagged = false;
     const interval = window.setInterval(() => {
       setClocks((prev) => {
@@ -1876,6 +1987,7 @@ export default function App() {
               resultCode: winner === 'w' ? '1-0' : '0-1',
               reason: 'Time Expired',
             };
+            setAwaitingClockPunch(null);
             setGameOver(over);
             setShowGameOverModal(true);
             soundEngine.playGameOver(config.mode !== 'ai' || winner === config.playerColor);
@@ -1890,6 +2002,8 @@ export default function App() {
   }, [
     phase,
     gameOver,
+    botPaused,
+    awaitingClockPunch,
     activeTimeControl.initialSeconds,
     config.mode,
     config.playerColor,
@@ -2019,6 +2133,8 @@ export default function App() {
       setRedoStack([]);
       setConfirmAction(null);
       setAiThinking(false);
+      setBotPaused(false);
+      setAwaitingClockPunch(null);
 
       if (nextConfig.mode === 'puzzle') {
         const puz = customPuzzle ?? CURATED_PUZZLES[0];
@@ -2100,6 +2216,8 @@ export default function App() {
       setRedoStack([]);
       setConfirmAction(null);
       setAiThinking(false);
+      setBotPaused(false);
+      setAwaitingClockPunch(null);
       setActiveMatchId(match.matchId);
       setActiveOnlineMatch(match);
 
@@ -2172,6 +2290,18 @@ export default function App() {
       }
     },
     [activeMatchId]
+  );
+
+  const handleSendMatchMessage = useCallback(
+    async (text: string) => {
+      if (!activeOnlineMatch || !playerProfile) return;
+      await sendMatchMessage({
+        match: activeOnlineMatch,
+        profile: playerProfile,
+        text,
+      });
+    },
+    [activeOnlineMatch, playerProfile]
   );
 
   const handleReplayOnlineMatch = useCallback(
@@ -2388,6 +2518,7 @@ export default function App() {
     setSelectedSquare(null);
     setProgressiveHint(null);
     setLastMoveAnim(null);
+    setAwaitingClockPunch(null);
     soundEngine.playSelect();
   }, [
     sanHistory,
@@ -2416,6 +2547,7 @@ export default function App() {
     setViewPly(nextHist.length);
     setSelectedSquare(null);
     setLastMoveAnim(null);
+    setAwaitingClockPunch(null);
     soundEngine.playMove();
   }, [redoStack, sanHistory, aiThinking, config.mode, isOfficialDailyRun]);
 
@@ -2618,6 +2750,11 @@ export default function App() {
         return;
       }
       if (phase !== 'playing') return;
+      if (e.key === ' ' && awaitingClockPunch !== null) {
+        e.preventDefault();
+        handlePunchClock();
+        return;
+      }
       if (e.key === 'h' || e.key === 'H') {
         setControlsOpen((c) => !c);
       } else if (e.key === 'i' || e.key === 'I') {
@@ -2634,6 +2771,8 @@ export default function App() {
     phase,
     config,
     startMatch,
+    awaitingClockPunch,
+    handlePunchClock,
     pendingPromotion,
     setupOpen,
     showGameOverModal,
@@ -2690,13 +2829,15 @@ export default function App() {
           : 'Waiting...'
       : config.mode === 'opening' && activeOpening
         ? `${activeOpening.eco} · ${activeOpening.name}`
-        : config.mode === 'ai'
-          ? `Engine ${DIFFICULTY_PROFILES[config.difficulty].elo}`
-          : config.mode === 'puzzle'
-            ? `${isDailyPuzzleActive ? 'Daily' : 'Puzzle'} · ${activePuzzle?.title ?? 'Tactics'}`
-            : topColor === 'b'
-              ? 'Black'
-              : 'White';
+        : config.mode === 'bot'
+          ? `Black Bot (${DIFFICULTY_PROFILES[config.botBlackDifficulty ?? 'advanced'].elo})`
+          : config.mode === 'ai'
+            ? `Engine ${DIFFICULTY_PROFILES[config.difficulty].elo}`
+            : config.mode === 'puzzle'
+              ? `${isDailyPuzzleActive ? 'Daily' : 'Puzzle'} · ${activePuzzle?.title ?? 'Tactics'}`
+              : topColor === 'b'
+                ? 'Black'
+                : 'White';
 
   const bottomName =
     config.mode === 'online' && activeOnlineMatch
@@ -2705,18 +2846,27 @@ export default function App() {
         : `${activeOnlineMatch.blackName} (${activeOnlineMatch.blackRating})`
       : config.mode === 'opening' && activeOpening
         ? `${playerProfile?.displayName || 'You'} (${activeOpening.side === 'w' ? 'White' : 'Black'})`
-        : config.mode === 'ai'
-          ? `${playerProfile?.displayName || 'You'} (${bottomColor === 'w' ? 'W' : 'B'})`
-          : config.mode === 'puzzle'
-            ? `${displayedChess.turn() === 'w' ? 'White' : 'Black'} to move`
-            : bottomColor === 'w'
-              ? 'White'
-              : 'Black';
+        : config.mode === 'bot'
+          ? `White Bot (${DIFFICULTY_PROFILES[config.botWhiteDifficulty ?? 'intermediate'].elo})`
+          : config.mode === 'ai'
+            ? `${playerProfile?.displayName || 'You'} (${bottomColor === 'w' ? 'W' : 'B'})`
+            : config.mode === 'puzzle'
+              ? `${displayedChess.turn() === 'w' ? 'White' : 'Black'} to move`
+              : bottomColor === 'w'
+                ? 'White'
+                : 'Black';
 
   const turnColor = displayedChess.turn();
+  const activeClockSide: Color = awaitingClockPunch ?? turnColor;
   const showClocks =
     (config.mode === 'online' && Boolean(activeOnlineMatch && activeOnlineMatch.initialSeconds > 0)) ||
-    ((config.mode === 'ai' || config.mode === 'local') && activeTimeControl.initialSeconds > 0);
+    ((config.mode === 'ai' || config.mode === 'local' || config.mode === 'bot') &&
+      activeTimeControl.initialSeconds > 0);
+  const showTouchClockDock =
+    Boolean(config.touchClockMode) &&
+    (config.mode === 'local' || config.mode === 'ai') &&
+    activeTimeControl.initialSeconds > 0 &&
+    !gameOver;
   const incomingOnlineDrawOffer =
     config.mode === 'online' &&
     activeOnlineMatch?.status === 'active' &&
@@ -2820,13 +2970,35 @@ export default function App() {
                 {showClocks && (
                   <span
                     className={`px-1.5 py-0.5 rounded font-mono-tabular text-[10px] sm:text-[11px] font-semibold shrink-0 leading-none ${
-                      turnColor === topColor && !gameOver
+                      activeClockSide === topColor && !gameOver
                         ? 'bg-[#D4A359] text-[#111216]'
                         : 'bg-[#181B24] text-[#B8B4A9]'
                     }`}
                   >
                     {formatClock(clocks[topColor])}
                   </span>
+                )}
+
+                {config.mode === 'bot' && !gameOver && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      soundEngine.playUiClick();
+                      setBotPaused((p) => !p);
+                    }}
+                    title={botPaused ? 'Resume Bot Match' : 'Pause Bot Match'}
+                    className="inline-flex items-center gap-0.5 pl-1 border-l border-white/10 text-[#D4A359] hover:text-[#F4F1EA] cursor-pointer shrink-0"
+                  >
+                    {botPaused ? (
+                      <Play className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Pause className="w-3 h-3" />
+                    )}
+                    <span className="text-[10px] font-semibold">
+                      {botPaused ? 'Resume' : 'Pause'}
+                    </span>
+                  </button>
                 )}
 
                 {!hideEngineAssist ? (
@@ -2882,37 +3054,60 @@ export default function App() {
 
               {/* Top-Right: Discreet Micro Trigger (hidden state) OR Compact Utilities (popped-up state) */}
               {!controlsOpen ? (
-                <button
-                  type="button"
-                  onClick={handleToggleControlsPopup}
-                  title="Open controls (or double-tap outside board / press H)"
-                  aria-label="Open controls"
-                  className="hud-trigger-fade pointer-events-auto inline-flex items-center gap-1.5 bg-[#101219]/78 hover:bg-[#101219]/95 border border-white/10 rounded-md px-2 py-1 text-[10px] sm:text-[11px] text-[#C8C4BA] hover:text-[#F4F1EA] transition-colors cursor-pointer shrink-0"
-                >
-                  {showClocks ? (
-                    <span
-                      className={`px-1.5 py-0.5 rounded font-mono-tabular text-[10px] sm:text-[11px] font-semibold leading-none ${
-                        turnColor === bottomColor && !gameOver
-                          ? 'bg-[#D4A359] text-[#111216]'
-                          : 'bg-[#181B24] text-[#B8B4A9]'
-                      }`}
-                    >
-                      {formatClock(clocks[bottomColor])}
-                    </span>
-                  ) : (
-                    <span
-                      className={`w-2 h-2 rounded-[2px] border shrink-0 ${
-                        turnColor === 'w'
-                          ? 'bg-[#F4EFE3] border-white/40'
-                          : 'bg-[#1F222B] border-[#D4A359]/70'
-                      }`}
-                    />
-                  )}
-                  {checkSquare && !gameOver && (
-                    <span className="text-red-400 font-semibold">Check</span>
-                  )}
-                  <SlidersHorizontal className="w-3 h-3 text-[#D4A359]" />
-                </button>
+                <div className="pointer-events-auto flex items-center gap-1 shrink-0">
+                  {config.mode === 'online' &&
+                    activeOnlineMatch &&
+                    (activeOnlineMatch.status === 'active' ||
+                      activeOnlineMatch.status === 'finished') && (
+                      <button
+                        type="button"
+                        onClick={() => openInspectorTab('online')}
+                        title="Open Ranked Match Chat"
+                        aria-label="Open Ranked Match Chat"
+                        className="relative inline-flex items-center gap-1 bg-[#101219]/78 hover:bg-[#101219]/95 border border-white/10 rounded-md px-2 py-1 text-[10px] sm:text-[11px] text-[#E8C884] hover:text-[#F4F1EA] transition-colors cursor-pointer"
+                      >
+                        <MessageSquare className="w-3 h-3 text-[#D4A359]" />
+                        <span className="hidden sm:inline">Chat</span>
+                        {unreadChatCount > 0 && (
+                          <span className="px-1 rounded-full bg-[#D4A359] text-[#111216] text-[9px] font-bold leading-tight">
+                            {unreadChatCount}
+                          </span>
+                        )}
+                      </button>
+                    )}
+
+                  <button
+                    type="button"
+                    onClick={handleToggleControlsPopup}
+                    title="Open controls (or double-tap outside board / press H)"
+                    aria-label="Open controls"
+                    className="hud-trigger-fade inline-flex items-center gap-1.5 bg-[#101219]/78 hover:bg-[#101219]/95 border border-white/10 rounded-md px-2 py-1 text-[10px] sm:text-[11px] text-[#C8C4BA] hover:text-[#F4F1EA] transition-colors cursor-pointer shrink-0"
+                  >
+                    {showClocks ? (
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-mono-tabular text-[10px] sm:text-[11px] font-semibold leading-none ${
+                          activeClockSide === bottomColor && !gameOver
+                            ? 'bg-[#D4A359] text-[#111216]'
+                            : 'bg-[#181B24] text-[#B8B4A9]'
+                        }`}
+                      >
+                        {formatClock(clocks[bottomColor])}
+                      </span>
+                    ) : (
+                      <span
+                        className={`w-2 h-2 rounded-[2px] border shrink-0 ${
+                          turnColor === 'w'
+                            ? 'bg-[#F4EFE3] border-white/40'
+                            : 'bg-[#1F222B] border-[#D4A359]/70'
+                        }`}
+                      />
+                    )}
+                    {checkSquare && !gameOver && (
+                      <span className="text-red-400 font-semibold">Check</span>
+                    )}
+                    <SlidersHorizontal className="w-3 h-3 text-[#D4A359]" />
+                  </button>
+                </div>
               ) : (
                 <div className="hud-reveal-down pointer-events-auto flex items-center gap-1 bg-[#101219]/94 border border-[#D4A359]/30 rounded-md p-1 shadow-lg">
                   <button
@@ -3291,6 +3486,62 @@ export default function App() {
               </div>
             )}
 
+            {/* Touch Chess Clock Dock (Tactile OTB Timer Clock to touch after moving) */}
+            {showTouchClockDock && (
+              <div className="pointer-events-auto flex items-center gap-1.5 bg-[#101219]/92 border border-white/12 rounded-xl p-1 shadow-xl">
+                {(['w', 'b'] as const).map((side) => {
+                  const needsPunch = awaitingClockPunch === side;
+                  const isTicking = activeClockSide === side && sanHistory.length > 0;
+                  const label =
+                    config.mode === 'ai'
+                      ? side === config.playerColor
+                        ? 'You'
+                        : 'Bot'
+                      : side === 'w'
+                        ? 'White'
+                        : 'Black';
+                  return (
+                    <button
+                      key={`touch-clock-${side}`}
+                      type="button"
+                      disabled={!needsPunch}
+                      onClick={() => handlePunchClock(side)}
+                      title={
+                        needsPunch
+                          ? `Tap to stop ${label}'s clock & start opponent's turn (Space)`
+                          : `${label} clock`
+                      }
+                      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border transition-all ${
+                        needsPunch
+                          ? 'bg-[#D4A359] border-[#F2C97D] text-[#111216] font-bold cursor-pointer animate-pulse shadow-md'
+                          : isTicking
+                            ? 'bg-[#1B2030] border-[#D4A359]/45 text-[#F4F1EA]'
+                            : 'bg-[#141722] border-white/8 text-[#9C9990] opacity-80'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-[2px] border shrink-0 ${
+                          side === 'w'
+                            ? 'bg-[#F4EFE3] border-black/30'
+                            : 'bg-[#1F222B] border-[#D4A359]/80'
+                        }`}
+                      />
+                      <span className="text-[11px] font-medium">{label}</span>
+                      <span className="font-mono-tabular text-xs font-bold">
+                        {formatClock(clocks[side])}
+                      </span>
+                      {needsPunch && (
+                        <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider font-bold bg-[#111216]/15 px-1.5 py-0.5 rounded">
+                          <Hand className="w-3 h-3" />
+                          Tap
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* One-Time Auto-Fading Gesture Tip */}
             {showGestureTip && !controlsOpen && (
               <div className="text-[10px] text-[#C8C4BA] bg-[#101219]/85 border border-white/10 rounded-md px-2.5 py-0.5">
@@ -3336,7 +3587,7 @@ export default function App() {
                     {showClocks && (
                       <span
                         className={`px-1.5 py-0.5 rounded font-mono-tabular text-[11px] font-semibold shrink-0 leading-none ${
-                          turnColor === bottomColor && !gameOver
+                          activeClockSide === bottomColor && !gameOver
                             ? 'bg-[#D4A359] text-[#111216]'
                             : 'bg-[#181B24] text-[#B8B4A9]'
                         }`}
@@ -3662,6 +3913,8 @@ export default function App() {
         onOpenExistingMatch={handleEnterOnlineMatch}
         onAbortWaitingMatch={handleAbortWaitingMatch}
         onReplayOnlineMatch={handleReplayOnlineMatch}
+        matchMessages={matchMessages}
+        onSendMatchMessage={handleSendMatchMessage}
         academySubTab={academySubTab}
         onAcademySubTabChange={setAcademySubTab}
         dailyDateKey={dailyDateKey}
@@ -3692,6 +3945,11 @@ export default function App() {
         <NewGameModal
           initialConfig={config}
           onStart={(next) => startMatch(next)}
+          onOpenOnline={() => {
+            setPhase('playing');
+            setDrawerTab('online');
+            setDrawerOpen(true);
+          }}
           onClose={() => setSetupOpen(false)}
         />
       )}

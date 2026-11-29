@@ -35,6 +35,7 @@ import {
   type EngineAnalysisResult,
   type GameReviewReport,
   type LocalDailySolveRecord,
+  type MatchChatMessage,
   type MoveClassification,
   type OnlineMatchDoc,
   type OpeningRepertoireLine,
@@ -125,6 +126,8 @@ interface InspectorDrawerProps {
   onOpenExistingMatch: (match: OnlineMatchDoc) => void;
   onAbortWaitingMatch: (matchId: string) => Promise<void>;
   onReplayOnlineMatch: (match: OnlineMatchDoc) => void;
+  matchMessages: MatchChatMessage[];
+  onSendMatchMessage: (text: string) => Promise<void>;
   // Daily Puzzle & Opening Repertoire Practice
   academySubTab: AcademySubTab;
   onAcademySubTabChange: (tab: AcademySubTab) => void;
@@ -224,6 +227,8 @@ export function InspectorDrawer({
   onOpenExistingMatch,
   onAbortWaitingMatch,
   onReplayOnlineMatch,
+  matchMessages,
+  onSendMatchMessage,
   academySubTab,
   onAcademySubTabChange,
   dailyDateKey,
@@ -390,6 +395,8 @@ export function InspectorDrawer({
             onOpenExistingMatch={onOpenExistingMatch}
             onAbortWaitingMatch={onAbortWaitingMatch}
             onReplayOnlineMatch={onReplayOnlineMatch}
+            matchMessages={matchMessages}
+            onSendMatchMessage={onSendMatchMessage}
             puzzleSolvedDates={puzzleSolvedDates}
             dailyDateKey={dailyDateKey}
             puzzleRating={puzzleRating}
@@ -661,6 +668,186 @@ export function InspectorDrawer({
               </button>
             </div>
 
+            {/* Critical Moments Summary: Brilliancies & Blunders */}
+            {sanHistory.length > 0 && (
+              <section className="rounded-lg bg-[#141720] border border-white/10 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Sparkles className="w-3.5 h-3.5 text-[#D4A359] shrink-0" />
+                    <h3 className="text-xs font-semibold text-[#F4F1EA] truncate">
+                      Brilliancies &amp; Critical Blunders
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onRunReview();
+                    }}
+                    disabled={reviewLoading}
+                    className="px-2 py-1 rounded bg-[#D4A359]/18 hover:bg-[#D4A359]/28 border border-[#D4A359]/45 text-[10px] font-semibold text-[#E8C884] disabled:opacity-45 cursor-pointer shrink-0"
+                  >
+                    {reviewLoading ? 'Scanning...' : reviewReport ? 'Re-Scan' : 'Scan Match'}
+                  </button>
+                </div>
+
+                {!reviewReport ? (
+                  <p className="text-[11px] text-[#9C9990] leading-relaxed">
+                    Run a quick engine scan to surface the match&apos;s sharpest brilliancies,
+                    missed wins, and critical blunders right beside the move list.
+                  </p>
+                ) : (() => {
+                  const brilliancies = reviewReport.moves.filter(
+                    (m) => m.classification === 'Brilliant'
+                  );
+                  const criticalErrors = reviewReport.moves
+                    .filter(
+                      (m) =>
+                        m.classification === 'Blunder' ||
+                        m.classification === 'Missed Win' ||
+                        m.classification === 'Mistake'
+                    )
+                    .sort((a, b) => {
+                      const rank = (c: MoveClassification) =>
+                        c === 'Blunder' ? 3 : c === 'Missed Win' ? 2 : 1;
+                      const rDiff = rank(b.classification) - rank(a.classification);
+                      return rDiff !== 0 ? rDiff : b.cpLoss - a.cpLoss;
+                    });
+                  const blunderCount =
+                    reviewReport.counts.w.Blunder +
+                    reviewReport.counts.b.Blunder +
+                    reviewReport.counts.w['Missed Win'] +
+                    reviewReport.counts.b['Missed Win'];
+                  const mistakeCount =
+                    reviewReport.counts.w.Mistake + reviewReport.counts.b.Mistake;
+
+                  const topBrilliancies = brilliancies.slice(0, 3);
+                  const topErrors = criticalErrors.slice(0, 4);
+
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-3 gap-1.5 text-center">
+                        <div className="rounded-md bg-cyan-500/10 border border-cyan-400/25 px-2 py-1.5">
+                          <div className="text-xs font-mono-tabular font-bold text-cyan-300">
+                            {brilliancies.length}
+                          </div>
+                          <div className="text-[9px] uppercase tracking-wider text-cyan-200/80">
+                            Brilliant
+                          </div>
+                        </div>
+                        <div className="rounded-md bg-red-500/10 border border-red-400/25 px-2 py-1.5">
+                          <div className="text-xs font-mono-tabular font-bold text-red-400">
+                            {blunderCount}
+                          </div>
+                          <div className="text-[9px] uppercase tracking-wider text-red-300/80">
+                            Blunders
+                          </div>
+                        </div>
+                        <div className="rounded-md bg-orange-500/10 border border-orange-400/25 px-2 py-1.5">
+                          <div className="text-xs font-mono-tabular font-bold text-orange-300">
+                            {mistakeCount}
+                          </div>
+                          <div className="text-[9px] uppercase tracking-wider text-orange-200/80">
+                            Mistakes
+                          </div>
+                        </div>
+                      </div>
+
+                      {topBrilliancies.length === 0 && topErrors.length === 0 ? (
+                        <p className="text-[11px] text-emerald-300/90">
+                          Clean, disciplined play — no major blunders detected so far.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-44 overflow-y-auto chess-scroll pr-0.5">
+                          {topBrilliancies.map((m) => (
+                            <button
+                              key={`bril-${m.ply}`}
+                              type="button"
+                              onClick={() => onJumpToPly(m.ply)}
+                              className={`w-full text-left px-2.5 py-1.5 rounded-md border transition-colors cursor-pointer ${
+                                viewPly === m.ply
+                                  ? 'bg-cyan-500/20 border-cyan-300/60'
+                                  : 'bg-[#10131C] border-cyan-400/25 hover:border-cyan-400/50'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-mono-tabular font-semibold text-[#F4F1EA]">
+                                  {m.moveNumber}
+                                  {m.color === 'w' ? '. ' : '... '}
+                                  {m.san}
+                                  <span className="text-cyan-300 ml-0.5">!!</span>
+                                </span>
+                                <span className="text-[10px] font-semibold text-cyan-300">
+                                  Brilliant
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-[#9C9990] mt-0.5">
+                                {m.color === 'w' ? 'White' : 'Black'} found a decisive tactical shot
+                              </div>
+                            </button>
+                          ))}
+
+                          {topErrors.map((m) => {
+                            const isBlunder =
+                              m.classification === 'Blunder' || m.classification === 'Missed Win';
+                            const tag = isBlunder ? '??' : '?';
+                            const evalDrop =
+                              m.cpLoss > 0 ? `-${(m.cpLoss / 100).toFixed(1)}` : 'Swing';
+                            return (
+                              <button
+                                key={`err-${m.ply}`}
+                                type="button"
+                                onClick={() => onJumpToPly(m.ply)}
+                                className={`w-full text-left px-2.5 py-1.5 rounded-md border transition-colors cursor-pointer ${
+                                  viewPly === m.ply
+                                    ? isBlunder
+                                      ? 'bg-red-500/20 border-red-400/60'
+                                      : 'bg-orange-500/20 border-orange-400/60'
+                                    : isBlunder
+                                      ? 'bg-[#10131C] border-red-400/25 hover:border-red-400/50'
+                                      : 'bg-[#10131C] border-orange-400/20 hover:border-orange-400/45'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-mono-tabular font-semibold text-[#F4F1EA]">
+                                    {m.moveNumber}
+                                    {m.color === 'w' ? '. ' : '... '}
+                                    {m.san}
+                                    <span
+                                      className={
+                                        isBlunder ? 'text-red-400 ml-0.5' : 'text-orange-400 ml-0.5'
+                                      }
+                                    >
+                                      {tag}
+                                    </span>
+                                  </span>
+                                  <span
+                                    className={`text-[10px] font-semibold ${
+                                      CLASS_COLORS[m.classification]
+                                    }`}
+                                  >
+                                    {m.classification} · {evalDrop}
+                                  </span>
+                                </div>
+                                {m.bestMoveSan && m.bestMoveSan !== m.san && (
+                                  <div className="text-[10px] text-[#9C9990] mt-0.5">
+                                    Engine preferred{' '}
+                                    <span className="font-mono-tabular text-[#D4A359]">
+                                      {m.bestMoveSan}
+                                    </span>
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </section>
+            )}
+
             {/* Move Notation Table */}
             <section className="space-y-1">
               {moveRows.length === 0 ? (
@@ -668,40 +855,73 @@ export function InspectorDrawer({
                   No moves played yet. Select a piece on the board to begin.
                 </p>
               ) : (
-                moveRows.map((row) => (
-                  <div
-                    key={row.moveNumber}
-                    className="grid grid-cols-[36px_1fr_1fr] items-center text-xs font-mono-tabular py-1 border-b border-white/5"
-                  >
-                    <span className="text-[#7D7A72]">{row.moveNumber}.</span>
-                    <button
-                      type="button"
-                      onClick={() => onJumpToPly(row.wPly)}
-                      className={`text-left px-2 py-1 rounded cursor-pointer ${
-                        viewPly === row.wPly
-                          ? 'bg-[#D4A359] text-[#111216] font-semibold'
-                          : 'text-[#F4F1EA] hover:bg-white/8'
-                      }`}
+                moveRows.map((row) => {
+                  const wMeta = reviewReport?.moves.find((m) => m.ply === row.wPly);
+                  const bMeta = reviewReport?.moves.find((m) => m.ply === row.bPly);
+                  const badgeFor = (cls?: MoveClassification) => {
+                    if (cls === 'Brilliant') return { sym: '!!', clsName: 'text-cyan-300' };
+                    if (cls === 'Blunder' || cls === 'Missed Win')
+                      return { sym: '??', clsName: 'text-red-400' };
+                    if (cls === 'Mistake') return { sym: '?', clsName: 'text-orange-400' };
+                    if (cls === 'Inaccuracy') return { sym: '?!', clsName: 'text-amber-300' };
+                    return null;
+                  };
+                  const wBadge = badgeFor(wMeta?.classification);
+                  const bBadge = badgeFor(bMeta?.classification);
+
+                  return (
+                    <div
+                      key={row.moveNumber}
+                      className="grid grid-cols-[36px_1fr_1fr] items-center text-xs font-mono-tabular py-1 border-b border-white/5"
                     >
-                      {row.white}
-                    </button>
-                    {row.black ? (
+                      <span className="text-[#7D7A72]">{row.moveNumber}.</span>
                       <button
                         type="button"
-                        onClick={() => onJumpToPly(row.bPly)}
-                        className={`text-left px-2 py-1 rounded cursor-pointer ${
-                          viewPly === row.bPly
+                        onClick={() => onJumpToPly(row.wPly)}
+                        className={`text-left px-2 py-1 rounded cursor-pointer flex items-center justify-between gap-1 ${
+                          viewPly === row.wPly
                             ? 'bg-[#D4A359] text-[#111216] font-semibold'
                             : 'text-[#F4F1EA] hover:bg-white/8'
                         }`}
                       >
-                        {row.black}
+                        <span>{row.white}</span>
+                        {wBadge && (
+                          <span
+                            className={`text-[10px] font-bold ${
+                              viewPly === row.wPly ? 'text-[#111216]' : wBadge.clsName
+                            }`}
+                          >
+                            {wBadge.sym}
+                          </span>
+                        )}
                       </button>
-                    ) : (
-                      <span />
-                    )}
-                  </div>
-                ))
+                      {row.black ? (
+                        <button
+                          type="button"
+                          onClick={() => onJumpToPly(row.bPly)}
+                          className={`text-left px-2 py-1 rounded cursor-pointer flex items-center justify-between gap-1 ${
+                            viewPly === row.bPly
+                              ? 'bg-[#D4A359] text-[#111216] font-semibold'
+                              : 'text-[#F4F1EA] hover:bg-white/8'
+                          }`}
+                        >
+                          <span>{row.black}</span>
+                          {bBadge && (
+                            <span
+                              className={`text-[10px] font-bold ${
+                                viewPly === row.bPly ? 'text-[#111216]' : bBadge.clsName
+                              }`}
+                            >
+                              {bBadge.sym}
+                            </span>
+                          )}
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+                    </div>
+                  );
+                })
               )}
             </section>
 

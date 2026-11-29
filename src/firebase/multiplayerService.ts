@@ -17,6 +17,7 @@ import {
 import {
   TIME_CONTROLS,
   type BoardThemeId,
+  type MatchChatMessage,
   type OnlineMatchDoc,
   type PlayerProfile,
   type ViewDimension,
@@ -681,3 +682,79 @@ export async function settleFinishedMatchForPlayer(
     handleFirestoreError(error, OperationType.WRITE, `matches/${match.matchId}`);
   }
 }
+
+function getTimestampMillis(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
+    const fn = (ts as { toMillis?: () => number }).toMillis;
+    if (typeof fn === 'function') return fn.call(ts);
+  }
+  return 0;
+}
+
+export function subscribeToMatchMessages(
+  matchId: string,
+  uid: string,
+  onData: (messages: MatchChatMessage[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'matches', matchId, 'messages'),
+    where('participantUids', 'array-contains', uid),
+    limit(120)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as MatchChatMessage);
+      list.sort((a, b) => {
+        const diff = getTimestampMillis(a.createdAt) - getTimestampMillis(b.createdAt);
+        if (diff !== 0) return diff;
+        return a.messageId.localeCompare(b.messageId);
+      });
+      onData(list);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, `matches/${matchId}/messages`);
+    }
+  );
+}
+
+export async function sendMatchMessage(params: {
+  match: OnlineMatchDoc;
+  profile: PlayerProfile;
+  text: string;
+}): Promise<boolean> {
+  const { match, profile, text } = params;
+  const cleaned = sanitizeString(text, 300, '');
+  if (!cleaned) return false;
+  if (match.status !== 'active' && match.status !== 'finished') return false;
+  if (!match.whiteUid || !match.blackUid || match.whiteUid === match.blackUid) return false;
+
+  const senderColor: 'w' | 'b' | null =
+    match.whiteUid === profile.uid ? 'w' : match.blackUid === profile.uid ? 'b' : null;
+  if (!senderColor) return false;
+
+  const msgRef = doc(collection(db, 'matches', match.matchId, 'messages'));
+  const payload: MatchChatMessage = {
+    messageId: msgRef.id,
+    matchId: match.matchId,
+    senderUid: profile.uid,
+    senderName: sanitizeString(profile.displayName, 48, 'Chess Player'),
+    senderColor,
+    text: cleaned,
+    participantUids: [match.whiteUid, match.blackUid],
+    createdAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(msgRef, payload);
+    return true;
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.CREATE,
+      `matches/${match.matchId}/messages/${msgRef.id}`
+    );
+  }
+}
+

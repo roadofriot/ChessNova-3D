@@ -1,4 +1,4 @@
-import { Play, Swords, Puzzle, Compass, Globe, GraduationCap } from 'lucide-react';
+import { Play, Swords, Puzzle, Compass, Globe, GraduationCap, Bot } from 'lucide-react';
 import type { GameMode } from '../types/chess';
 
 interface TitleOverlayProps {
@@ -136,7 +136,16 @@ export function TitleOverlay({
             className="inline-flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium text-[#D6D2C9] hover:text-[#F4F1EA] hover:bg-white/8 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Swords className="w-3.5 h-3.5 text-[#D4A359]" />
-            Pass &amp; Play
+            Multiplayer 2P
+          </button>
+          <span className="text-white/15" aria-hidden="true">|</span>
+          <button
+            type="button"
+            onClick={() => onQuickMode('bot')}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium text-[#D6D2C9] hover:text-[#F4F1EA] hover:bg-white/8 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Bot className="w-3.5 h-3.5 text-[#D4A359]" />
+            Bot vs Bot
           </button>
           <span className="text-white/15" aria-hidden="true">|</span>
           <button
