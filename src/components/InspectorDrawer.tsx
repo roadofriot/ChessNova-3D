@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   X,
   Lightbulb,
@@ -23,6 +23,7 @@ import {
   Globe,
   Hash,
   Zap,
+  Clock,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -46,6 +47,10 @@ import {
 import type { OpeningEntry } from '../data/openings';
 import { formatEvalScore } from '../engine/tacticsAnalyzer';
 import { soundEngine } from '../audio/soundEngine';
+import { computeMovePacingSummary, formatMoveDurationMs } from '../utils/moveTiming';
+import type { EntitlementState } from '../platform/entitlements';
+import { AdCampaignBanner } from './AdCampaignBanner';
+import { MonetizationPanel } from './MonetizationPanel';
 import { OnlineHubTab } from './OnlineHubTab';
 import { AcademyTrainingTab, type AcademySubTab } from './AcademyTrainingTab';
 
@@ -73,6 +78,8 @@ interface InspectorDrawerProps {
   onAskCoach: (q: 'best' | 'threat' | 'position' | 'tactics' | 'lastMove') => void;
   // Moves & PGN/FEN
   sanHistory: string[];
+  moveTimesMs: number[];
+  startTurn?: 'w' | 'b';
   viewPly: number;
   onJumpToPly: (ply: number) => void;
   opening: OpeningEntry | null;
@@ -150,6 +157,9 @@ interface InspectorDrawerProps {
   masteredOpeningIds: string[];
   onStartOpeningPractice: (line: OpeningRepertoireLine) => void;
   onRestartOpeningPractice: () => void;
+  // Enterprise Licensing & Ad Readiness
+  entitlement: EntitlementState;
+  onUpdateEntitlement: (next: EntitlementState) => void;
 }
 
 const CLASS_COLORS: Record<MoveClassification, string> = {
@@ -182,6 +192,8 @@ export function InspectorDrawer({
   coachMessages,
   onAskCoach,
   sanHistory,
+  moveTimesMs,
+  startTurn = 'w',
   viewPly,
   onJumpToPly,
   opening,
@@ -250,6 +262,8 @@ export function InspectorDrawer({
   masteredOpeningIds,
   onStartOpeningPractice,
   onRestartOpeningPractice,
+  entitlement,
+  onUpdateEntitlement,
 }: InspectorDrawerProps) {
   const [copiedKey, setCopiedKey] = useState<'fen' | 'pgn' | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -320,6 +334,11 @@ export function InspectorDrawer({
     });
   }
 
+  const movePacing = useMemo(
+    () => computeMovePacingSummary(sanHistory, moveTimesMs, startTurn),
+    [sanHistory, moveTimesMs, startTurn]
+  );
+
   return (
     <aside
       className="fixed top-0 right-0 bottom-0 z-40 w-full max-w-[400px] bg-[#101219] border-l border-white/10 shadow-2xl flex flex-col"
@@ -378,31 +397,38 @@ export function InspectorDrawer({
       <div className="flex-1 overflow-y-auto chess-scroll p-4 space-y-5">
         {/* TAB 0: ONLINE MULTIPLAYER, GOOGLE AUTH, PROFILE & RANKINGS */}
         {activeTab === 'online' && (
-          <OnlineHubTab
-            authUser={authUser}
-            authLoading={authLoading}
-            isOnlineNetwork={isOnlineNetwork}
-            playerProfile={playerProfile}
-            leaderboard={leaderboard}
-            openMatches={openMatches}
-            myMatches={myOnlineMatches}
-            activeOnlineMatch={activeOnlineMatch}
-            onSignInGoogle={onSignInGoogle}
-            onSignOut={onSignOut}
-            onUpdateProfile={onUpdateProfile}
-            onCreateOnlineMatch={onCreateOnlineMatch}
-            onJoinOnlineMatch={onJoinOnlineMatch}
-            onOpenExistingMatch={onOpenExistingMatch}
-            onAbortWaitingMatch={onAbortWaitingMatch}
-            onReplayOnlineMatch={onReplayOnlineMatch}
-            matchMessages={matchMessages}
-            onSendMatchMessage={onSendMatchMessage}
-            puzzleSolvedDates={puzzleSolvedDates}
-            dailyDateKey={dailyDateKey}
-            puzzleRating={puzzleRating}
-            solvedPuzzlesCount={solvedPuzzleIds.length}
-            onStartDailyPuzzle={onStartDailyPuzzle}
-          />
+          <>
+            <OnlineHubTab
+              authUser={authUser}
+              authLoading={authLoading}
+              isOnlineNetwork={isOnlineNetwork}
+              playerProfile={playerProfile}
+              leaderboard={leaderboard}
+              openMatches={openMatches}
+              myMatches={myOnlineMatches}
+              activeOnlineMatch={activeOnlineMatch}
+              onSignInGoogle={onSignInGoogle}
+              onSignOut={onSignOut}
+              onUpdateProfile={onUpdateProfile}
+              onCreateOnlineMatch={onCreateOnlineMatch}
+              onJoinOnlineMatch={onJoinOnlineMatch}
+              onOpenExistingMatch={onOpenExistingMatch}
+              onAbortWaitingMatch={onAbortWaitingMatch}
+              onReplayOnlineMatch={onReplayOnlineMatch}
+              matchMessages={matchMessages}
+              onSendMatchMessage={onSendMatchMessage}
+              puzzleSolvedDates={puzzleSolvedDates}
+              dailyDateKey={dailyDateKey}
+              puzzleRating={puzzleRating}
+              solvedPuzzlesCount={solvedPuzzleIds.length}
+              onStartDailyPuzzle={onStartDailyPuzzle}
+            />
+            <AdCampaignBanner
+              placement="lobby_banner"
+              entitlement={entitlement}
+              onUpgradeClick={() => onTabChange('settings')}
+            />
+          </>
         )}
         {/* TAB 1: AI COACH & PROGRESSIVE HINTS */}
         {activeTab === 'coach' && (
@@ -848,6 +874,105 @@ export function InspectorDrawer({
               </section>
             )}
 
+            {/* Visual Move-Time & Pacing Log */}
+            {sanHistory.length > 0 && (
+              <section
+                aria-label="Move Pacing and Time Log"
+                className="rounded-lg bg-[#141720] border border-white/10 p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Clock className="w-3.5 h-3.5 text-[#D4A359] shrink-0" />
+                    <h3 className="text-xs font-semibold text-[#F4F1EA] truncate">
+                      Move Time &amp; Pacing Log
+                    </h3>
+                  </div>
+                  <span className="text-[10px] font-mono-tabular text-[#9C9990]">
+                    Total {formatMoveDurationMs(movePacing.totalDurationMs)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5 text-center">
+                  <div className="rounded-md bg-[#10131C] border border-white/8 px-2 py-1.5">
+                    <div className="text-[11px] font-mono-tabular font-semibold text-[#F4F1EA]">
+                      {movePacing.white.movesCount > 0
+                        ? formatMoveDurationMs(movePacing.white.avgMs)
+                        : '—'}
+                    </div>
+                    <div className="text-[9px] uppercase tracking-wider text-[#9C9990]">
+                      White Avg
+                    </div>
+                  </div>
+                  <div className="rounded-md bg-[#10131C] border border-white/8 px-2 py-1.5">
+                    <div className="text-[11px] font-mono-tabular font-semibold text-[#D4A359]">
+                      {movePacing.black.movesCount > 0
+                        ? formatMoveDurationMs(movePacing.black.avgMs)
+                        : '—'}
+                    </div>
+                    <div className="text-[9px] uppercase tracking-wider text-[#9C9990]">
+                      Black Avg
+                    </div>
+                  </div>
+                  <div className="rounded-md bg-[#10131C] border border-white/8 px-2 py-1.5">
+                    <div className="text-[11px] font-mono-tabular font-semibold text-amber-300">
+                      {movePacing.totalDurationMs > 0
+                        ? formatMoveDurationMs(movePacing.maxDurationMs)
+                        : '—'}
+                    </div>
+                    <div className="text-[9px] uppercase tracking-wider text-[#9C9990]">
+                      Slowest
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1 max-h-40 overflow-y-auto chess-scroll pr-1">
+                  {movePacing.entries.map((entry) => {
+                    const widthPct =
+                      entry.durationMs > 0
+                        ? Math.max(8, Math.round((entry.durationMs / movePacing.maxDurationMs) * 100))
+                        : 6;
+                    const isSlowest =
+                      entry.durationMs > 0 && entry.durationMs === movePacing.maxDurationMs;
+                    const isSelected = viewPly === entry.ply;
+                    return (
+                      <button
+                        key={`pace-${entry.ply}`}
+                        type="button"
+                        onClick={() => onJumpToPly(entry.ply)}
+                        className={`w-full grid grid-cols-[56px_1fr_50px] items-center gap-2 px-2 py-1 rounded text-left transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#D4A359]/18 border border-[#D4A359]/50'
+                            : 'bg-[#10131C] hover:bg-[#181C28] border border-transparent'
+                        }`}
+                      >
+                        <span className="text-[10px] font-mono-tabular text-[#E6E2D8] truncate">
+                          {entry.moveNumber}
+                          {entry.color === 'w' ? '.' : '...'} {entry.san}
+                        </span>
+                        <div className="h-2 rounded-full bg-[#1C202C] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              entry.color === 'w'
+                                ? isSlowest
+                                  ? 'bg-amber-300'
+                                  : 'bg-[#EAE4D7]'
+                                : isSlowest
+                                  ? 'bg-orange-400'
+                                  : 'bg-[#D4A359]'
+                            }`}
+                            style={{ width: `${widthPct}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] font-mono-tabular text-right text-[#B8B4A9]">
+                          {entry.durationMs > 0 ? formatMoveDurationMs(entry.durationMs) : '—'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* Move Notation Table */}
             <section className="space-y-1">
               {moveRows.length === 0 ? (
@@ -858,6 +983,8 @@ export function InspectorDrawer({
                 moveRows.map((row) => {
                   const wMeta = reviewReport?.moves.find((m) => m.ply === row.wPly);
                   const bMeta = reviewReport?.moves.find((m) => m.ply === row.bPly);
+                  const wTimeMs = moveTimesMs[row.wPly - 1] ?? 0;
+                  const bTimeMs = moveTimesMs[row.bPly - 1] ?? 0;
                   const badgeFor = (cls?: MoveClassification) => {
                     if (cls === 'Brilliant') return { sym: '!!', clsName: 'text-cyan-300' };
                     if (cls === 'Blunder' || cls === 'Missed Win')
@@ -884,16 +1011,27 @@ export function InspectorDrawer({
                             : 'text-[#F4F1EA] hover:bg-white/8'
                         }`}
                       >
-                        <span>{row.white}</span>
-                        {wBadge && (
-                          <span
-                            className={`text-[10px] font-bold ${
-                              viewPly === row.wPly ? 'text-[#111216]' : wBadge.clsName
-                            }`}
-                          >
-                            {wBadge.sym}
-                          </span>
-                        )}
+                        <span className="truncate">{row.white}</span>
+                        <span className="inline-flex items-center gap-1 shrink-0">
+                          {wTimeMs > 0 && (
+                            <span
+                              className={`text-[9px] ${
+                                viewPly === row.wPly ? 'text-[#111216]/75' : 'text-[#7D7A72]'
+                              }`}
+                            >
+                              {formatMoveDurationMs(wTimeMs)}
+                            </span>
+                          )}
+                          {wBadge && (
+                            <span
+                              className={`text-[10px] font-bold ${
+                                viewPly === row.wPly ? 'text-[#111216]' : wBadge.clsName
+                              }`}
+                            >
+                              {wBadge.sym}
+                            </span>
+                          )}
+                        </span>
                       </button>
                       {row.black ? (
                         <button
@@ -905,16 +1043,27 @@ export function InspectorDrawer({
                               : 'text-[#F4F1EA] hover:bg-white/8'
                           }`}
                         >
-                          <span>{row.black}</span>
-                          {bBadge && (
-                            <span
-                              className={`text-[10px] font-bold ${
-                                viewPly === row.bPly ? 'text-[#111216]' : bBadge.clsName
-                              }`}
-                            >
-                              {bBadge.sym}
-                            </span>
-                          )}
+                          <span className="truncate">{row.black}</span>
+                          <span className="inline-flex items-center gap-1 shrink-0">
+                            {bTimeMs > 0 && (
+                              <span
+                                className={`text-[9px] ${
+                                  viewPly === row.bPly ? 'text-[#111216]/75' : 'text-[#7D7A72]'
+                                }`}
+                              >
+                                {formatMoveDurationMs(bTimeMs)}
+                              </span>
+                            )}
+                            {bBadge && (
+                              <span
+                                className={`text-[10px] font-bold ${
+                                  viewPly === row.bPly ? 'text-[#111216]' : bBadge.clsName
+                                }`}
+                              >
+                                {bBadge.sym}
+                              </span>
+                            )}
+                          </span>
                         </button>
                       ) : (
                         <span />
@@ -1149,42 +1298,49 @@ export function InspectorDrawer({
 
         {/* TAB 4: ACADEMY (DAILY PUZZLE LEADERBOARD, OPENING REPERTOIRE & TACTICS) */}
         {activeTab === 'academy' && (
-          <AcademyTrainingTab
-            activeSubTab={academySubTab}
-            onSubTabChange={onAcademySubTabChange}
-            dailyDateKey={dailyDateKey}
-            dailyPuzzle={dailyPuzzle}
-            isDailyPuzzleActive={isDailyPuzzleActive}
-            dailyElapsedMs={dailyElapsedMs}
-            dailyLeaderboard={dailyLeaderboard}
-            myDailySolve={myDailySolve}
-            localDailySolve={localDailySolve}
-            submittingDailySolve={submittingDailySolve}
-            authUser={authUser}
-            isOnlineNetwork={isOnlineNetwork}
-            onSignInGoogle={onSignInGoogle}
-            onStartDailyPuzzle={onStartDailyPuzzle}
-            onSubmitLocalDailyToCloud={onSubmitLocalDailyToCloud}
-            repertoireLines={repertoireLines}
-            activeOpening={activeOpening}
-            openingStepIdx={openingStepIdx}
-            openingStatus={openingStatus}
-            openingFeedback={openingFeedback}
-            openingMistakes={openingMistakes}
-            masteredOpeningIds={masteredOpeningIds}
-            onStartOpeningPractice={onStartOpeningPractice}
-            onRestartOpeningPractice={onRestartOpeningPractice}
-            onRequestHint={() => onRequestHintLevel(5)}
-            puzzles={puzzles}
-            activePuzzleId={activePuzzleId}
-            solvedPuzzleIds={solvedPuzzleIds}
-            puzzleRating={puzzleRating}
-            puzzleStreak={puzzleStreak}
-            onStartPuzzle={onStartPuzzle}
-            savedGames={savedGames}
-            onLoadSavedGame={onLoadSavedGame}
-            onDeleteSavedGame={onDeleteSavedGame}
-          />
+          <>
+            <AcademyTrainingTab
+              activeSubTab={academySubTab}
+              onSubTabChange={onAcademySubTabChange}
+              dailyDateKey={dailyDateKey}
+              dailyPuzzle={dailyPuzzle}
+              isDailyPuzzleActive={isDailyPuzzleActive}
+              dailyElapsedMs={dailyElapsedMs}
+              dailyLeaderboard={dailyLeaderboard}
+              myDailySolve={myDailySolve}
+              localDailySolve={localDailySolve}
+              submittingDailySolve={submittingDailySolve}
+              authUser={authUser}
+              isOnlineNetwork={isOnlineNetwork}
+              onSignInGoogle={onSignInGoogle}
+              onStartDailyPuzzle={onStartDailyPuzzle}
+              onSubmitLocalDailyToCloud={onSubmitLocalDailyToCloud}
+              repertoireLines={repertoireLines}
+              activeOpening={activeOpening}
+              openingStepIdx={openingStepIdx}
+              openingStatus={openingStatus}
+              openingFeedback={openingFeedback}
+              openingMistakes={openingMistakes}
+              masteredOpeningIds={masteredOpeningIds}
+              onStartOpeningPractice={onStartOpeningPractice}
+              onRestartOpeningPractice={onRestartOpeningPractice}
+              onRequestHint={() => onRequestHintLevel(5)}
+              puzzles={puzzles}
+              activePuzzleId={activePuzzleId}
+              solvedPuzzleIds={solvedPuzzleIds}
+              puzzleRating={puzzleRating}
+              puzzleStreak={puzzleStreak}
+              onStartPuzzle={onStartPuzzle}
+              savedGames={savedGames}
+              onLoadSavedGame={onLoadSavedGame}
+              onDeleteSavedGame={onDeleteSavedGame}
+            />
+            <AdCampaignBanner
+              placement="academy_footer"
+              entitlement={entitlement}
+              onUpgradeClick={() => onTabChange('settings')}
+            />
+          </>
         )}
 
         {/* TAB 5: AUDIO & STUDIO SETTINGS */}
@@ -1235,6 +1391,43 @@ export function InspectorDrawer({
                   <span
                     className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#101219] transition-transform ${
                       !audioSettings.masterMuted ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Dedicated Mute Move Sound Effects Switch (keeps UI clicks & game-end fanfares active) */}
+              <div className="flex items-center justify-between gap-2 p-3 rounded-lg bg-[#161923] border border-white/10">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-[#F4F1EA]">
+                      Mute Move Sound Effects
+                    </span>
+                    <span className="text-[10px] font-mono-tabular text-[#D4A359]">
+                      {!audioSettings.moveSounds ? 'MUTED' : 'ACTIVE'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#9C9990] leading-snug mt-0.5">
+                    Silence move, capture &amp; check acoustics while keeping UI clicks and game-end fanfares active
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!audioSettings.moveSounds}
+                  aria-label="Mute Move Sound Effects"
+                  onClick={() => {
+                    const next = { ...audioSettings, moveSounds: !audioSettings.moveSounds };
+                    onUpdateAudioSettings(next);
+                    if (!next.masterMuted && next.uiClicks) soundEngine.playUiClick();
+                  }}
+                  className={`relative w-10 h-5 rounded-full transition-colors cursor-pointer shrink-0 ${
+                    !audioSettings.moveSounds ? 'bg-[#D4A359]' : 'bg-[#2A2E3B]'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#101219] transition-transform ${
+                      !audioSettings.moveSounds ? 'translate-x-5' : 'translate-x-0'
                     }`}
                   />
                 </button>
@@ -1685,6 +1878,11 @@ export function InspectorDrawer({
                 </span>
               </button>
             </section>
+
+            <MonetizationPanel
+              entitlement={entitlement}
+              onUpdateEntitlement={onUpdateEntitlement}
+            />
           </>
         )}
       </div>

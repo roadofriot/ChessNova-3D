@@ -14,14 +14,18 @@ import {
   Timer,
 } from 'lucide-react';
 import {
+  CORE_DIFFICULTY_IDS,
   DIFFICULTY_PROFILES,
   TIME_CONTROLS,
+  normalizeDifficultyId,
   type DifficultyId,
   type GameConfig,
   type GameMode,
   type GameOverState,
 } from '../types/chess';
 import { ChessPieceSVG } from './ChessPieceSVG';
+import { AdCampaignBanner } from './AdCampaignBanner';
+import type { EntitlementState } from '../platform/entitlements';
 
 interface SetupModalProps {
   initialConfig: GameConfig;
@@ -34,12 +38,14 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
   const [mode, setMode] = useState<GameMode>(
     initialConfig.mode === 'online' ? 'ai' : initialConfig.mode
   );
-  const [difficulty, setDifficulty] = useState<DifficultyId>(initialConfig.difficulty);
-  const [botWhiteDifficulty, setBotWhiteDifficulty] = useState<DifficultyId>(
-    initialConfig.botWhiteDifficulty ?? 'intermediate'
+  const [difficulty, setDifficulty] = useState<DifficultyId>(() =>
+    normalizeDifficultyId(initialConfig.difficulty)
   );
-  const [botBlackDifficulty, setBotBlackDifficulty] = useState<DifficultyId>(
-    initialConfig.botBlackDifficulty ?? 'advanced'
+  const [botWhiteDifficulty, setBotWhiteDifficulty] = useState<DifficultyId>(() =>
+    normalizeDifficultyId(initialConfig.botWhiteDifficulty ?? 'intermediate')
+  );
+  const [botBlackDifficulty, setBotBlackDifficulty] = useState<DifficultyId>(() =>
+    normalizeDifficultyId(initialConfig.botBlackDifficulty ?? 'advanced')
   );
   const [sideChoice, setSideChoice] = useState<'w' | 'b' | 'random'>(initialConfig.playerColor);
   const [timeControlId, setTimeControlId] = useState<string>(initialConfig.timeControlId);
@@ -117,7 +123,9 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
                     onClick={() => {
                       setMode(opt.id);
                       if (opt.id === 'local' && timeControlId === 'untimed') {
-                        setTimeControlId('10+0');
+                        setTimeControlId('5+0');
+                      } else if ((opt.id === 'bot' || opt.id === 'ai') && timeControlId === '10+0') {
+                        setTimeControlId('3+2');
                       }
                     }}
                     className={`px-3 py-2.5 rounded-lg text-left border transition-colors cursor-pointer ${
@@ -180,11 +188,11 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
               <div className="flex items-baseline justify-between mb-2">
                 <label className="text-xs font-medium text-[#B8B4A9]">Bot Opponent Strength</label>
                 <span className="text-xs font-mono-tabular text-[#D4A359]">
-                  Est. {DIFFICULTY_PROFILES[difficulty].elo} ELO · Depth {DIFFICULTY_PROFILES[difficulty].depth}
+                  Est. {DIFFICULTY_PROFILES[difficulty].elo} ELO · Fast {DIFFICULTY_PROFILES[difficulty].maxTimeMs}ms
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {(Object.keys(DIFFICULTY_PROFILES) as DifficultyId[]).map((id) => {
+              <div className="grid grid-cols-3 gap-2">
+                {CORE_DIFFICULTY_IDS.map((id) => {
                   const prof = DIFFICULTY_PROFILES[id];
                   return (
                     <button
@@ -219,8 +227,8 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
                     {DIFFICULTY_PROFILES[botWhiteDifficulty].elo}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(Object.keys(DIFFICULTY_PROFILES) as DifficultyId[]).map((id) => (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {CORE_DIFFICULTY_IDS.map((id) => (
                     <button
                       key={`w-${id}`}
                       type="button"
@@ -244,8 +252,8 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
                     {DIFFICULTY_PROFILES[botBlackDifficulty].elo}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(Object.keys(DIFFICULTY_PROFILES) as DifficultyId[]).map((id) => (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {CORE_DIFFICULTY_IDS.map((id) => (
                     <button
                       key={`b-${id}`}
                       type="button"
@@ -446,6 +454,8 @@ interface GameOverModalProps {
   gameOver: GameOverState;
   openingName: string | null;
   moveCount: number;
+  entitlement?: EntitlementState;
+  onOpenPlans?: () => void;
   onAnalyze: () => void;
   onRematch: () => void;
   onNewSetup: () => void;
@@ -456,6 +466,8 @@ export function GameOverModal({
   gameOver,
   openingName,
   moveCount,
+  entitlement,
+  onOpenPlans,
   onAnalyze,
   onRematch,
   onNewSetup,
@@ -531,6 +543,15 @@ export function GameOverModal({
               New Setup
             </button>
           </div>
+
+          {entitlement && onOpenPlans && (
+            <AdCampaignBanner
+              placement="post_game_card"
+              entitlement={entitlement}
+              onUpgradeClick={onOpenPlans}
+              className="mt-1"
+            />
+          )}
         </div>
       </div>
     </div>

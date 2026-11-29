@@ -10,7 +10,7 @@ interface PendingCall<T> {
   timer: number;
 }
 
-class ChessEngineClient {
+class WorkerSlot {
   private worker: Worker | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingCall<unknown>>();
@@ -20,7 +20,9 @@ class ChessEngineClient {
       this.worker = new Worker(new URL('./chessEngine.worker.ts', import.meta.url), {
         type: 'module',
       });
-      this.worker.onmessage = (e: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: string }>) => {
+      this.worker.onmessage = (
+        e: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: string }>
+      ) => {
         const { id, ok, result, error } = e.data;
         const call = this.pending.get(id);
         if (!call) return;
@@ -48,7 +50,7 @@ class ChessEngineClient {
     this.pending.clear();
   }
 
-  private call<T>(payload: Record<string, unknown>, timeoutMs = 15000): Promise<T> {
+  public call<T>(payload: Record<string, unknown>, timeoutMs = 15000): Promise<T> {
     const worker = this.getWorker();
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
@@ -67,31 +69,49 @@ class ChessEngineClient {
       worker.postMessage({ ...payload, id });
     });
   }
+}
+
+/**
+ * Dual-worker client isolating urgent bot move decisions (`playSlot`) from
+ * background evaluation and full-game review (`analysisSlot`) so bots never wait
+ * behind analysis queries.
+ */
+class ChessEngineClient {
+  private playSlot = new WorkerSlot();
+  private analysisSlot = new WorkerSlot();
+
+  public restart(reason = 'Engine restarted'): void {
+    this.playSlot.restart(reason);
+    this.analysisSlot.restart(reason);
+  }
 
   public analyze(
     fen: string,
     options?: { depth?: number; maxTimeMs?: number; multiPv?: number; includeThreat?: boolean }
   ): Promise<EngineAnalysisResult> {
-    return this.call<EngineAnalysisResult>({
+    return this.analysisSlot.call<EngineAnalysisResult>({
       type: 'analyze',
       fen,
       depth: options?.depth ?? 3,
-      maxTimeMs: options?.maxTimeMs ?? 550,
+      maxTimeMs: options?.maxTimeMs ?? 380,
       multiPv: options?.multiPv ?? 3,
       includeThreat: options?.includeThreat ?? true,
     });
   }
 
   public getAiMove(fen: string, difficulty: DifficultyId): Promise<EngineAnalysisResult> {
-    return this.call<EngineAnalysisResult>({
-      type: 'play',
-      fen,
-      difficulty,
-    });
+    return this.playSlot.call<EngineAnalysisResult>(
+      {
+        type: 'play',
+        fen,
+        difficulty,
+      },
+      6000
+    );
   }
 
   public reviewGame(startFen: string, sanMoves: string[]): Promise<GameReviewReport> {
-    return this.call<GameReviewReport>(
+    return this.analysisSlot.call<GameReviewReport>(
       {
         type: 'review',
         startFen,

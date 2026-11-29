@@ -42,6 +42,7 @@ import {
   DEFAULT_AUDIO_SETTINGS,
   DIFFICULTY_PROFILES,
   TIME_CONTROLS,
+  normalizeDifficultyId,
   type AudioSettings,
   type BoardThemeId,
   type CameraPreset,
@@ -86,6 +87,11 @@ import {
   getUtcDateKey,
 } from './data/puzzles';
 import { soundEngine } from './audio/soundEngine';
+import {
+  DEFAULT_ENTITLEMENT_STATE,
+  type EntitlementState,
+} from './platform/entitlements';
+import { trackEvent } from './platform/telemetry';
 import { auth, signInWithGoogle, signOutGoogle } from './firebase/client';
 import {
   abortWaitingMatch,
@@ -115,6 +121,7 @@ import {
 const STORAGE_ACTIVE_KEY = 'chessnova3d_active_v1';
 const STORAGE_HISTORY_KEY = 'chessnova3d_history_v1';
 const STORAGE_PREFS_KEY = 'chessnova3d_prefs_v1';
+const STORAGE_ENTITLEMENT_KEY = 'chessnova3d_entitlement_v1';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
@@ -148,6 +155,7 @@ interface PersistedPrefs {
 interface PersistedActiveGame {
   startFen: string;
   sanHistory: string[];
+  moveTimesMs?: number[];
   config: GameConfig;
   clocks: { w: number; b: number };
   theme: BoardThemeId;
@@ -280,8 +288,18 @@ function loadSavedActiveGame(): PersistedActiveGame | null {
         return {
           startFen: parsed.startFen,
           sanHistory: parsed.sanHistory,
-          config: parsed.config,
-          clocks: parsed.clocks ?? { w: 600, b: 600 },
+          moveTimesMs: Array.isArray(parsed.moveTimesMs) ? parsed.moveTimesMs : [],
+          config: {
+            ...parsed.config,
+            difficulty: normalizeDifficultyId(parsed.config.difficulty),
+            botWhiteDifficulty: parsed.config.botWhiteDifficulty
+              ? normalizeDifficultyId(parsed.config.botWhiteDifficulty)
+              : undefined,
+            botBlackDifficulty: parsed.config.botBlackDifficulty
+              ? normalizeDifficultyId(parsed.config.botBlackDifficulty)
+              : undefined,
+          },
+          clocks: parsed.clocks ?? { w: 180, b: 180 },
           theme: normalizeTheme(parsed.theme),
           viewDim: normalizeViewDim(parsed.viewDim),
           showCoordinates:
@@ -293,6 +311,33 @@ function loadSavedActiveGame(): PersistedActiveGame | null {
     // ignore
   }
   return null;
+}
+
+function loadSavedEntitlement(): EntitlementState {
+  try {
+    const raw = localStorage.getItem(STORAGE_ENTITLEMENT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<EntitlementState>;
+      const tier =
+        parsed.tier === 'pro' || parsed.tier === 'enterprise' ? parsed.tier : 'free';
+      const adsConsent =
+        parsed.adsConsent === 'personalized' || parsed.adsConsent === 'non-personalized'
+          ? parsed.adsConsent
+          : 'unset';
+      return {
+        tier,
+        status: parsed.status === 'trialing' || parsed.status === 'expired' ? parsed.status : 'active',
+        billingSource: parsed.billingSource ?? 'open-source',
+        adsConsent,
+        adsPreviewEnabled:
+          typeof parsed.adsPreviewEnabled === 'boolean' ? parsed.adsPreviewEnabled : true,
+        updatedAtIso: parsed.updatedAtIso ?? DEFAULT_ENTITLEMENT_STATE.updatedAtIso,
+      };
+    }
+  } catch {
+    // ignore storage failures
+  }
+  return { ...DEFAULT_ENTITLEMENT_STATE };
 }
 
 function formatClock(sec: number): string {
@@ -377,6 +422,7 @@ export default function App() {
   );
   const [animateMoves, setAnimateMoves] = useState<boolean>(initialPrefs.animateMoves);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(initialPrefs.audioSettings);
+  const [entitlement, setEntitlement] = useState<EntitlementState>(() => loadSavedEntitlement());
   const [controlsOpen, setControlsOpen] = useState<boolean>(false);
   const [showGestureTip, setShowGestureTip] = useState<boolean>(false);
   const [cameraPresetIdx, setCameraPresetIdx] = useState<number>(0);
@@ -409,7 +455,9 @@ export default function App() {
         mode: 'ai',
         difficulty: 'intermediate',
         playerColor: 'w',
-        timeControlId: '10+0',
+        timeControlId: '3+2',
+        botWhiteDifficulty: 'intermediate',
+        botBlackDifficulty: 'advanced',
       }
   );
   const [startFen, setStartFen] = useState<string>(
@@ -418,7 +466,11 @@ export default function App() {
   const [sanHistory, setSanHistory] = useState<string[]>(
     () => savedActiveSnapshot?.sanHistory ?? []
   );
+  const [moveTimesMs, setMoveTimesMs] = useState<number[]>(
+    () => savedActiveSnapshot?.moveTimesMs ?? []
+  );
   const [redoStack, setRedoStack] = useState<string[]>([]);
+  const [redoTimeStack, setRedoTimeStack] = useState<number[]>([]);
   const [viewPly, setViewPly] = useState<number>(
     () => savedActiveSnapshot?.sanHistory.length ?? 0
   );
@@ -430,7 +482,7 @@ export default function App() {
 
   // Clocks & Touch-to-Pass Chess Clock state
   const [clocks, setClocks] = useState<{ w: number; b: number }>(
-    () => savedActiveSnapshot?.clocks ?? { w: 600, b: 600 }
+    () => savedActiveSnapshot?.clocks ?? { w: 180, b: 180 }
   );
   const [awaitingClockPunch, setAwaitingClockPunch] = useState<Color | null>(null);
 
@@ -516,6 +568,8 @@ export default function App() {
   const lastSyncedOnlineMatchIdRef = useRef<string | null>(null);
   const lastSyncedOnlineMoveCountRef = useRef<number>(-1);
   const onlineGameOverShownRef = useRef<string | null>(null);
+  const turnStartMsRef = useRef<number>(performance.now());
+  const lastOnlineClocksRef = useRef<{ w: number; b: number } | null>(null);
 
   useEffect(() => {
     visualPrefsRef.current = { theme, viewDim, showCoordinates };
@@ -809,6 +863,15 @@ export default function App() {
     soundEngine.setSettings(audioSettings);
   }, [audioSettings]);
 
+  // Persist enterprise entitlement & ad consent preferences offline
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_ENTITLEMENT_KEY, JSON.stringify(entitlement));
+    } catch {
+      // ignore
+    }
+  }, [entitlement]);
+
   // Persist visual environment & user prefs offline
   useEffect(() => {
     try {
@@ -929,10 +992,17 @@ export default function App() {
     if (matchChanged) {
       lastSyncedOnlineMatchIdRef.current = activeOnlineMatch.matchId;
       lastSyncedOnlineMoveCountRef.current = activeOnlineMatch.moveCount;
+      turnStartMsRef.current = performance.now();
+      lastOnlineClocksRef.current = {
+        w: activeOnlineMatch.whiteClockSec,
+        b: activeOnlineMatch.blackClockSec,
+      };
       setStartFen(START_FEN);
       setSanHistory(nextHistory);
+      setMoveTimesMs(new Array(nextHistory.length).fill(0));
       setViewPly(nextHistory.length);
       setRedoStack([]);
+      setRedoTimeStack([]);
       setSelectedSquare(null);
       setProgressiveHint(null);
       setLastMoveAnim(null);
@@ -947,8 +1017,42 @@ export default function App() {
       sceneRef.current?.setCameraPreset(mySide === 'b' ? 'black' : 'white');
       setBoard2dFlipped(mySide === 'b');
     } else if (activeOnlineMatch.moveCount !== lastSyncedOnlineMoveCountRef.current) {
+      const prevCount = Math.max(0, lastSyncedOnlineMoveCountRef.current);
+      const deltaMoves = Math.max(0, activeOnlineMatch.moveCount - prevCount);
       lastSyncedOnlineMoveCountRef.current = activeOnlineMatch.moveCount;
+      const nowMs = performance.now();
+      const wallElapsedMs = Math.max(20, Math.round(nowMs - turnStartMsRef.current));
+      turnStartMsRef.current = nowMs;
+
+      const verboseMoves = probe.history({ verbose: true });
+      const lastM = verboseMoves[verboseMoves.length - 1];
+
+      // Derive move duration from authoritative clock delta when timed, else wall elapsed time
+      let recordedMoveMs = wallElapsedMs;
+      if (deltaMoves === 1 && lastM && activeOnlineMatch.initialSeconds > 0 && lastOnlineClocksRef.current) {
+        const prevClock =
+          lastM.color === 'w' ? lastOnlineClocksRef.current.w : lastOnlineClocksRef.current.b;
+        const nextClock =
+          lastM.color === 'w' ? activeOnlineMatch.whiteClockSec : activeOnlineMatch.blackClockSec;
+        const clockDeltaSec = prevClock + activeOnlineMatch.incrementSeconds - nextClock;
+        if (clockDeltaSec > 0.02) {
+          recordedMoveMs = Math.round(clockDeltaSec * 1000);
+        }
+      }
+      lastOnlineClocksRef.current = {
+        w: activeOnlineMatch.whiteClockSec,
+        b: activeOnlineMatch.blackClockSec,
+      };
+
       setSanHistory(nextHistory);
+      setMoveTimesMs((prev) => {
+        if (nextHistory.length === 0) return [];
+        const next = prev.slice(0, nextHistory.length);
+        while (next.length < nextHistory.length - 1) next.push(0);
+        if (next.length < nextHistory.length) next.push(recordedMoveMs);
+        else next[next.length - 1] = recordedMoveMs;
+        return next;
+      });
       setViewPly(nextHistory.length);
       setSelectedSquare(null);
       setConfirmAction(null);
@@ -956,9 +1060,6 @@ export default function App() {
         w: activeOnlineMatch.whiteClockSec,
         b: activeOnlineMatch.blackClockSec,
       });
-
-      const verboseMoves = probe.history({ verbose: true });
-      const lastM = verboseMoves[verboseMoves.length - 1];
       if (lastM) {
         let castleRook: { from: Square; to: Square } | undefined;
         if (lastM.san === 'O-O') {
@@ -1163,7 +1264,13 @@ export default function App() {
         movesCount: movesArr.length,
         pgn: pgnText,
         fen: finalFen,
+        moveTimesMs,
       };
+      trackEvent('match_completed', {
+        mode: config.mode,
+        result: over.resultCode,
+        moves: movesArr.length,
+      });
       setSavedGames((prev) => {
         const next = [rec, ...prev].slice(0, 25);
         try {
@@ -1174,7 +1281,7 @@ export default function App() {
         return next;
       });
     },
-    [config, startFen]
+    [config, startFen, moveTimesMs]
   );
 
   // Auto-save ongoing offline match + visual environment (View Dimension, Board Theme & Coordinates)
@@ -1198,6 +1305,7 @@ export default function App() {
     const snap: PersistedActiveGame = {
       startFen,
       sanHistory,
+      moveTimesMs,
       config,
       clocks,
       theme,
@@ -1209,7 +1317,7 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [phase, config, startFen, sanHistory, clocks, theme, viewDim, showCoordinates, gameOver]);
+  }, [phase, config, startFen, sanHistory, moveTimesMs, clocks, theme, viewDim, showCoordinates, gameOver]);
 
   // Check game termination rules via chess.js
   const evaluateGameEnd = useCallback(
@@ -1354,9 +1462,15 @@ export default function App() {
         }
       }
 
+      const nowMs = performance.now();
+      const moveDurationMs = Math.max(20, Math.round(nowMs - turnStartMsRef.current));
+      turnStartMsRef.current = nowMs;
+
       const nextHistory = [...sanHistory, applied.san];
       setSanHistory(nextHistory);
+      setMoveTimesMs((prev) => [...prev, moveDurationMs]);
       setRedoStack([]);
+      setRedoTimeStack([]);
       setViewPly(nextHistory.length);
       setSelectedSquare(null);
       setProgressiveHint(null);
@@ -1862,10 +1976,10 @@ export default function App() {
     const activeDifficulty =
       config.mode === 'bot'
         ? displayedChess.turn() === 'w'
-          ? (config.botWhiteDifficulty ?? 'intermediate')
-          : (config.botBlackDifficulty ?? 'advanced')
-        : config.difficulty;
-    const minPacingMs = config.mode === 'bot' ? 520 : 280;
+          ? normalizeDifficultyId(config.botWhiteDifficulty ?? 'intermediate')
+          : normalizeDifficultyId(config.botBlackDifficulty ?? 'advanced')
+        : normalizeDifficultyId(config.difficulty);
+    const minPacingMs = config.mode === 'bot' ? 180 : 140;
 
     const token = ++aiTurnTokenRef.current;
     setAiThinking(true);
@@ -2050,6 +2164,7 @@ export default function App() {
       setCoachMessages([]);
       setLastMoveAnim(null);
       setRedoStack([]);
+      setRedoTimeStack([]);
       setConfirmAction(null);
       setAiThinking(false);
 
@@ -2059,6 +2174,8 @@ export default function App() {
       setOpeningMistakes(0);
       setStartFen(START_FEN);
       setSanHistory([]);
+      setMoveTimesMs([]);
+      turnStartMsRef.current = performance.now();
       setViewPly(0);
 
       const sidePreset: CameraPreset = line.side === 'b' ? 'black' : 'white';
@@ -2131,10 +2248,12 @@ export default function App() {
       setCoachMessages([]);
       setLastMoveAnim(null);
       setRedoStack([]);
+      setRedoTimeStack([]);
       setConfirmAction(null);
       setAiThinking(false);
       setBotPaused(false);
       setAwaitingClockPunch(null);
+      turnStartMsRef.current = performance.now();
 
       if (nextConfig.mode === 'puzzle') {
         const puz = customPuzzle ?? CURATED_PUZZLES[0];
@@ -2143,6 +2262,7 @@ export default function App() {
         setPuzzleStatus('solving');
         setStartFen(puz.fen);
         setSanHistory([]);
+        setMoveTimesMs([]);
         setViewPly(0);
         const puzTurn = new Chess(puz.fen).turn();
         sceneRef.current?.setCameraPreset(puzTurn === 'w' ? 'white' : 'black');
@@ -2153,6 +2273,7 @@ export default function App() {
       setActivePuzzle(null);
       setStartFen(START_FEN);
       setSanHistory([]);
+      setMoveTimesMs([]);
       setViewPly(0);
 
       const tc = TIME_CONTROLS.find((t) => t.id === nextConfig.timeControlId) ?? TIME_CONTROLS[0];
@@ -2214,10 +2335,12 @@ export default function App() {
       setCoachMessages([]);
       setLastMoveAnim(null);
       setRedoStack([]);
+      setRedoTimeStack([]);
       setConfirmAction(null);
       setAiThinking(false);
       setBotPaused(false);
       setAwaitingClockPunch(null);
+      turnStartMsRef.current = performance.now();
       setActiveMatchId(match.matchId);
       setActiveOnlineMatch(match);
 
@@ -2317,8 +2440,10 @@ export default function App() {
         const history = probe.history();
         setStartFen(START_FEN);
         setSanHistory(history);
+        setMoveTimesMs(new Array(history.length).fill(0));
         setViewPly(history.length);
         setRedoStack([]);
+        setRedoTimeStack([]);
         setGameOver(null);
         setActivePuzzle(null);
         setActiveOpening(null);
@@ -2348,6 +2473,8 @@ export default function App() {
     setConfig(savedActiveSnapshot.config);
     setStartFen(savedActiveSnapshot.startFen);
     setSanHistory(savedActiveSnapshot.sanHistory);
+    setMoveTimesMs(savedActiveSnapshot.moveTimesMs ?? []);
+    turnStartMsRef.current = performance.now();
     setViewPly(savedActiveSnapshot.sanHistory.length);
     setClocks(savedActiveSnapshot.clocks);
     setTheme(savedActiveSnapshot.theme);
@@ -2509,9 +2636,13 @@ export default function App() {
         ? 2
         : 1;
     const removed = sanHistory.slice(sanHistory.length - pliesToUndo);
+    const removedTimes = moveTimesMs.slice(Math.max(0, moveTimesMs.length - pliesToUndo));
     const nextHist = sanHistory.slice(0, sanHistory.length - pliesToUndo);
     setSanHistory(nextHist);
+    setMoveTimesMs(moveTimesMs.slice(0, nextHist.length));
     setRedoStack((prev) => [...removed, ...prev]);
+    setRedoTimeStack((prev) => [...removedTimes, ...prev]);
+    turnStartMsRef.current = performance.now();
     setViewPly(nextHist.length);
     setGameOver(null);
     setShowGameOverModal(false);
@@ -2541,9 +2672,13 @@ export default function App() {
       return;
     }
     const nextSan = redoStack[0];
+    const nextTime = redoTimeStack[0] ?? 0;
     const nextHist = [...sanHistory, nextSan];
     setSanHistory(nextHist);
+    setMoveTimesMs((prev) => [...prev, nextTime]);
     setRedoStack((prev) => prev.slice(1));
+    setRedoTimeStack((prev) => prev.slice(1));
+    turnStartMsRef.current = performance.now();
     setViewPly(nextHist.length);
     setSelectedSquare(null);
     setLastMoveAnim(null);
@@ -2653,8 +2788,10 @@ export default function App() {
         clearOpeningTimer();
         setStartFen(fenProbe.fen());
         setSanHistory([]);
+        setMoveTimesMs([]);
         setViewPly(0);
         setRedoStack([]);
+        setRedoTimeStack([]);
         setGameOver(null);
         setConfig((prev) => ({ ...prev, mode: 'analysis' }));
         setActivePuzzle(null);
@@ -2674,8 +2811,10 @@ export default function App() {
         clearOpeningTimer();
         setStartFen(START_FEN);
         setSanHistory(history);
+        setMoveTimesMs(new Array(history.length).fill(0));
         setViewPly(history.length);
         setRedoStack([]);
+        setRedoTimeStack([]);
         setGameOver(null);
         setConfig((prev) => ({ ...prev, mode: 'analysis' }));
         setActivePuzzle(null);
@@ -2701,8 +2840,14 @@ export default function App() {
         clearOpeningTimer();
         setStartFen(START_FEN);
         setSanHistory(history);
+        setMoveTimesMs(
+          Array.isArray(rec.moveTimesMs) && rec.moveTimesMs.length === history.length
+            ? rec.moveTimesMs
+            : new Array(history.length).fill(0)
+        );
         setViewPly(history.length);
         setRedoStack([]);
+        setRedoTimeStack([]);
         setGameOver(null);
         setActivePuzzle(null);
         setActiveOpening(null);
@@ -3846,6 +3991,8 @@ export default function App() {
           if (!hideEngineAssist) handleAskCoach(q);
         }}
         sanHistory={sanHistory}
+        moveTimesMs={moveTimesMs}
+        startTurn={new Chess(startFen).turn()}
         viewPly={viewPly}
         onJumpToPly={(ply) => {
           setViewPly(ply);
@@ -3938,6 +4085,8 @@ export default function App() {
           startOpeningPractice(line);
         }}
         onRestartOpeningPractice={handleRestartOpeningPractice}
+        entitlement={entitlement}
+        onUpdateEntitlement={setEntitlement}
       />
 
       {/* Modals */}
@@ -3971,6 +4120,12 @@ export default function App() {
           gameOver={gameOver}
           openingName={opening?.name ?? null}
           moveCount={sanHistory.length}
+          entitlement={entitlement}
+          onOpenPlans={() => {
+            setShowGameOverModal(false);
+            setDrawerTab('settings');
+            setDrawerOpen(true);
+          }}
           onAnalyze={() => {
             setShowGameOverModal(false);
             setDrawerTab('review');

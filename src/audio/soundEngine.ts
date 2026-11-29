@@ -385,7 +385,8 @@ class ChessSoundEngine {
 
   public playCheck(): void {
     const master = this.getMasterGain();
-    const vol = Math.max(0, Math.min(1, this.settings.checkVolume));
+    const sfx = this.getSoundEffectsGain();
+    const vol = Math.max(0, Math.min(1, this.settings.checkVolume)) * sfx;
     if (vol <= 0.001 || master <= 0.001) return;
     this.woodThock('moveSounds', 0, 195, 0.28 * vol);
     const ctx = this.ensureContext('moveSounds');

@@ -2,13 +2,20 @@ import type { Color, PieceSymbol, Square } from 'chess.js';
 
 export type GameMode = 'ai' | 'local' | 'bot' | 'puzzle' | 'opening' | 'analysis' | 'online';
 
+export type CoreDifficultyId = 'basic' | 'intermediate' | 'advanced';
+
 export type DifficultyId =
+  | CoreDifficultyId
   | 'beginner'
   | 'easy'
-  | 'intermediate'
-  | 'advanced'
   | 'expert'
   | 'master';
+
+export const CORE_DIFFICULTY_IDS: readonly CoreDifficultyId[] = [
+  'basic',
+  'intermediate',
+  'advanced',
+] as const;
 
 export interface DifficultyProfile {
   id: DifficultyId;
@@ -22,67 +29,84 @@ export interface DifficultyProfile {
 }
 
 export const DIFFICULTY_PROFILES: Record<DifficultyId, DifficultyProfile> = {
-  beginner: {
-    id: 'beginner',
-    label: 'Beginner',
-    elo: 650,
+  basic: {
+    id: 'basic',
+    label: 'Basic',
+    elo: 850,
     depth: 1,
-    maxTimeMs: 120,
-    noiseCp: 220,
-    blunderChance: 0.32,
-    description: 'Relaxed play with occasional tactical oversights.',
-  },
-  easy: {
-    id: 'easy',
-    label: 'Club Novice',
-    elo: 1000,
-    depth: 2,
-    maxTimeMs: 220,
-    noiseCp: 110,
-    blunderChance: 0.14,
-    description: 'Develops pieces cleanly and punishes obvious blunders.',
+    maxTimeMs: 75,
+    noiseCp: 160,
+    blunderChance: 0.22,
+    description: 'Fast, approachable play with relaxed tactical vision for casual matches.',
   },
   intermediate: {
     id: 'intermediate',
     label: 'Intermediate',
     elo: 1350,
     depth: 2,
-    maxTimeMs: 420,
-    noiseCp: 45,
-    blunderChance: 0.04,
-    description: 'Solid positional awareness with two-move tactics.',
+    maxTimeMs: 160,
+    noiseCp: 35,
+    blunderChance: 0.03,
+    description: 'Snappy club-level calculation balancing positional play and two-move tactics.',
   },
   advanced: {
     id: 'advanced',
     label: 'Advanced',
-    elo: 1700,
+    elo: 1850,
     depth: 3,
-    maxTimeMs: 750,
-    noiseCp: 15,
+    maxTimeMs: 320,
+    noiseCp: 0,
     blunderChance: 0,
-    description: 'Sharp tactical calculation with quiescence search.',
+    description: 'Fast, sharp tactical calculation with quiescence search and full discipline.',
+  },
+  // Legacy difficulty keys retained for saved-session compatibility
+  beginner: {
+    id: 'beginner',
+    label: 'Basic',
+    elo: 850,
+    depth: 1,
+    maxTimeMs: 75,
+    noiseCp: 180,
+    blunderChance: 0.26,
+    description: 'Fast, relaxed play with occasional tactical oversights.',
+  },
+  easy: {
+    id: 'easy',
+    label: 'Basic',
+    elo: 1000,
+    depth: 2,
+    maxTimeMs: 110,
+    noiseCp: 100,
+    blunderChance: 0.12,
+    description: 'Develops pieces cleanly and punishes obvious blunders.',
   },
   expert: {
     id: 'expert',
-    label: 'Expert',
-    elo: 2050,
-    depth: 4,
-    maxTimeMs: 1300,
+    label: 'Advanced',
+    elo: 1950,
+    depth: 3,
+    maxTimeMs: 340,
     noiseCp: 0,
     blunderChance: 0,
-    description: 'Deep iterative calculation and disciplined endgame play.',
+    description: 'Fast iterative calculation and disciplined endgame play.',
   },
   master: {
     id: 'master',
-    label: 'Master',
-    elo: 2300,
-    depth: 4,
-    maxTimeMs: 2200,
+    label: 'Advanced',
+    elo: 2100,
+    depth: 3,
+    maxTimeMs: 420,
     noiseCp: 0,
     blunderChance: 0,
-    description: 'Maximum offline engine strength with full search window.',
+    description: 'Maximum fast offline engine strength with quiescence search.',
   },
 };
+
+export function normalizeDifficultyId(id: unknown): CoreDifficultyId {
+  if (id === 'basic' || id === 'beginner' || id === 'easy') return 'basic';
+  if (id === 'advanced' || id === 'expert' || id === 'master') return 'advanced';
+  return 'intermediate';
+}
 
 export interface TimeControl {
   id: string;
@@ -270,6 +294,7 @@ export interface SavedGameRecord {
   movesCount: number;
   pgn: string;
   fen: string;
+  moveTimesMs?: number[];
   whiteAccuracy?: number;
   blackAccuracy?: number;
   blundersCount?: number;
