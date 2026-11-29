@@ -15,7 +15,6 @@ import {
   Puzzle,
   Sparkles,
   ChevronDown,
-  ChevronUp,
   Flag,
   Handshake,
   RotateCcw,
@@ -69,7 +68,13 @@ import { ChessScene3D, type BoardVisualState } from './chess3d/ChessScene3D';
 import { Board2D } from './components/Board2D';
 import { TitleOverlay } from './components/TitleOverlay';
 import { GameOverModal, NewGameModal, PromotionModal } from './components/GameModals';
-import { InspectorDrawer, type AcademySubTab, type DrawerTab } from './components/InspectorDrawer';
+import {
+  InspectorDrawer,
+  type AcademySubTab,
+  type DrawerTab,
+  type OnlineSubView,
+} from './components/InspectorDrawer';
+import { StudioActionBar } from './components/StudioActionBar';
 import { ChessPieceSVG } from './components/ChessPieceSVG';
 import { engineClient } from './engine/engineClient';
 import {
@@ -88,13 +93,28 @@ import {
   getPuzzleDifficulty,
   getUtcDateKey,
 } from './data/puzzles';
-import { soundEngine } from './audio/soundEngine';
+import { formatChessMoveSpeech, soundEngine } from './audio/soundEngine';
 import {
   DEFAULT_ENTITLEMENT_STATE,
   type EntitlementState,
 } from './platform/entitlements';
+import {
+  computeLocalMatchSummary,
+  loadLocalPlayerIdentity,
+  saveLocalPlayerIdentity,
+  type LocalPlayerIdentity,
+} from './platform/localProfile';
 import { trackEvent } from './platform/telemetry';
-import { auth, signInWithGoogle, signOutGoogle } from './firebase/client';
+import {
+  auth,
+  refreshAuthUser,
+  resendVerificationEmail,
+  sendPasswordReset,
+  signInWithEmail,
+  signInWithGoogle,
+  signOutGoogle,
+  signUpWithEmail,
+} from './firebase/client';
 import {
   abortWaitingMatch,
   createOnlineMatch,
@@ -214,6 +234,14 @@ function loadPrefs(): PersistedPrefs {
           typeof savedAudio?.gameEndFanfare === 'boolean'
             ? savedAudio.gameEndFanfare
             : DEFAULT_AUDIO_SETTINGS.gameEndFanfare,
+        voiceEnabled:
+          typeof savedAudio?.voiceEnabled === 'boolean'
+            ? savedAudio.voiceEnabled
+            : DEFAULT_AUDIO_SETTINGS.voiceEnabled,
+        voiceVolume: clampUnit(
+          savedAudio?.voiceVolume,
+          DEFAULT_AUDIO_SETTINGS.voiceVolume
+        ),
         moveVolume: clampUnit(savedAudio?.moveVolume, DEFAULT_AUDIO_SETTINGS.moveVolume),
         captureVolume: clampUnit(savedAudio?.captureVolume, DEFAULT_AUDIO_SETTINGS.captureVolume),
         checkVolume: clampUnit(savedAudio?.checkVolume, DEFAULT_AUDIO_SETTINGS.checkVolume),
@@ -451,7 +479,11 @@ export default function App() {
   const [setupOpen, setSetupOpen] = useState<boolean>(false);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('coach');
+  const [onlineSubView, setOnlineSubView] = useState<OnlineSubView>('play');
   const [academySubTab, setAcademySubTab] = useState<AcademySubTab>('daily');
+  const [localIdentity, setLocalIdentity] = useState<LocalPlayerIdentity>(() =>
+    loadLocalPlayerIdentity()
+  );
   const [showGameOverModal, setShowGameOverModal] = useState<boolean>(false);
   const [pendingPromotion, setPendingPromotion] = useState<{
     from: Square;
@@ -524,6 +556,7 @@ export default function App() {
     initialPrefs.puzzleSolvedDates
   );
   const [savedGames, setSavedGames] = useState<SavedGameRecord[]>(() => loadSavedHistory());
+  const localSummary = useMemo(() => computeLocalMatchSummary(savedGames), [savedGames]);
 
   // Opening Repertoire Practice State
   const [activeOpening, setActiveOpening] = useState<OpeningRepertoireLine | null>(null);
@@ -590,6 +623,21 @@ export default function App() {
     return () => {
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  // Unlock WebAudio / speech context on first user gesture (required by Android WebView)
+  useEffect(() => {
+    const unlock = () => {
+      soundEngine.unlock();
+      window.removeEventListener('click', unlock);
+      window.removeEventListener('touchstart', unlock);
+    };
+    window.addEventListener('click', unlock, { once: true });
+    window.addEventListener('touchstart', unlock, { once: true });
+    return () => {
+      window.removeEventListener('click', unlock);
+      window.removeEventListener('touchstart', unlock);
     };
   }, []);
 
@@ -1462,6 +1510,15 @@ export default function App() {
       else if (castleRook) soundEngine.playCastle();
       else if (applied.captured) soundEngine.playCapture();
       else soundEngine.playMove();
+
+      // Voice move announcement (Android native TTS / Web Speech fallback)
+      if (audioSettings.voiceEnabled && !audioSettings.masterMuted) {
+        const speech = formatChessMoveSpeech(applied.san, applied.color, {
+          isCheck: nextChess.isCheck(),
+          isCheckmate: nextChess.isCheckmate(),
+        });
+        soundEngine.speak(speech);
+      }
 
       // Touch Clock vs Auto Clock handling for Fischer increment & turn handoff
       const isTouchClockMatch =
@@ -2417,6 +2474,33 @@ export default function App() {
     await signOutGoogle();
   }, []);
 
+  const handleSignInEmail = useCallback(async (email: string, password: string) => {
+    await signInWithEmail(email, password);
+  }, []);
+
+  const handleSignUpEmail = useCallback(
+    async (email: string, password: string, displayName: string) => {
+      await signUpWithEmail(email, password, displayName);
+      const updated = saveLocalPlayerIdentity(displayName, '');
+      setLocalIdentity(updated);
+    },
+    []
+  );
+
+  const handleResendVerification = useCallback(async () => {
+    await resendVerificationEmail();
+  }, []);
+
+  const handleRefreshVerification = useCallback(async (): Promise<boolean> => {
+    const user = await refreshAuthUser();
+    if (user) setAuthUser(user);
+    return Boolean(user?.emailVerified);
+  }, []);
+
+  const handleSendPasswordReset = useCallback(async (email: string) => {
+    await sendPasswordReset(email);
+  }, []);
+
   const handleUpdateProfile = useCallback(
     async (displayName: string, bio: string) => {
       if (!authUser) return;
@@ -2426,6 +2510,9 @@ export default function App() {
         bio,
         playerProfile?.photoURL ?? authUser.photoURL ?? ''
       );
+      // Keep local offline identity in sync
+      const updated = saveLocalPlayerIdentity(displayName, bio);
+      setLocalIdentity(updated);
     },
     [authUser, playerProfile]
   );
@@ -3121,11 +3208,32 @@ export default function App() {
       {phase === 'title' && (
         <TitleOverlay
           hasSavedGame={Boolean(savedActiveSnapshot)}
+          playerName={playerProfile?.displayName || localIdentity.displayName}
+          playerRating={playerProfile?.rating ?? localSummary.estimatedRating}
+          isSignedIn={Boolean(authUser?.emailVerified)}
+          audioMuted={audioSettings.masterMuted}
           onStartPrimary={() => startMatch(config)}
           onResumeSaved={handleResumeSaved}
+          onOpenProfile={() => {
+            setPhase('playing');
+            setOnlineSubView('profile');
+            setDrawerTab('online');
+            setDrawerOpen(true);
+          }}
+          onToggleAudio={() => {
+            const next = { ...audioSettings, masterMuted: !audioSettings.masterMuted };
+            soundEngine.setSettings(next);
+            setAudioSettings(next);
+          }}
+          onOpenSettings={() => {
+            setPhase('playing');
+            setDrawerTab('settings');
+            setDrawerOpen(true);
+          }}
           onQuickMode={(mode) => {
             if (mode === 'online') {
               setPhase('playing');
+              setOnlineSubView('play');
               setDrawerTab('online');
               setDrawerOpen(true);
             } else if (mode === 'opening') {
@@ -3788,18 +3896,65 @@ export default function App() {
               </div>
             )}
 
-            {/* Ultra-Small Hidden Handle OR Compact Floating Controls Popup */}
+            {/* Highlighted Bottom Studio Dock OR Compact Floating Controls Popup */}
             {!controlsOpen ? (
-              <button
-                type="button"
-                onClick={handleToggleControlsPopup}
-                aria-label="Open controls popup"
-                title="Tap here or double-tap outside board for controls (H)"
-                className="hud-trigger-fade pointer-events-auto inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#101219]/68 hover:bg-[#101219]/92 border border-white/12 text-[10px] text-[#9C9990] hover:text-[#F4F1EA] opacity-75 hover:opacity-100 transition-opacity cursor-pointer"
-              >
-                <ChevronUp className="w-3 h-3 text-[#D4A359]" />
-                <span className="w-4 h-0.5 rounded-full bg-white/30" aria-hidden="true" />
-              </button>
+              <StudioActionBar
+                onNewGame={() => {
+                  soundEngine.playUiClick();
+                  setSetupOpen(true);
+                }}
+                onOpenOnline={() => {
+                  soundEngine.playUiClick();
+                  setOnlineSubView('play');
+                  setDrawerTab('online');
+                  setDrawerOpen(true);
+                }}
+                onOpenProfile={() => {
+                  soundEngine.playUiClick();
+                  setOnlineSubView('profile');
+                  setDrawerTab('online');
+                  setDrawerOpen(true);
+                }}
+                onRequestHint={() => {
+                  soundEngine.playUiClick();
+                  handleRequestHint();
+                }}
+                onUndo={() => {
+                  soundEngine.playUiClick();
+                  handleUndo();
+                }}
+                onOpenMoves={() => {
+                  soundEngine.playUiClick();
+                  setDrawerTab('moves');
+                  setDrawerOpen(true);
+                }}
+                onOpenVoiceAudio={() => {
+                  soundEngine.playUiClick();
+                  setDrawerTab('settings');
+                  setDrawerOpen(true);
+                }}
+                onToggleControls={handleToggleControlsPopup}
+                hintDisabled={Boolean(
+                  gameOver ||
+                    isViewingHistory ||
+                    isLiveOnlineMatch ||
+                    (isOfficialDailyRun && puzzleStatus !== 'solved')
+                )}
+                undoDisabled={Boolean(
+                  sanHistory.length === 0 ||
+                    aiThinking ||
+                    config.mode === 'online' ||
+                    config.mode === 'opening' ||
+                    isOfficialDailyRun
+                )}
+                hasActiveHint={Boolean(progressiveHint)}
+                audioMuted={audioSettings.masterMuted}
+                voiceEnabled={audioSettings.voiceEnabled}
+                isOnlineActive={
+                  config.mode === 'online' && activeOnlineMatch?.status === 'active'
+                }
+                isSignedIn={Boolean(authUser?.emailVerified)}
+              />
             ) : (
               <div className="hud-reveal-down pointer-events-auto w-full max-w-[min(780px,96vw)] bg-[#101219]/96 border border-[#D4A359]/30 rounded-xl px-2.5 py-2 shadow-2xl flex flex-col gap-1.5">
                 {/* Compact Popup Header: Player Status + Captured + Tiny Hide */}
@@ -4142,13 +4297,26 @@ export default function App() {
         authLoading={authLoading}
         isOnlineNetwork={isOnlineNetwork}
         playerProfile={playerProfile}
+        localIdentity={localIdentity}
+        localSummary={localSummary}
+        onlineSubView={onlineSubView}
+        onOnlineSubViewChange={setOnlineSubView}
         leaderboard={leaderboard}
         openMatches={openMatches}
         myOnlineMatches={myOnlineMatches}
         activeOnlineMatch={activeOnlineMatch}
         onSignInGoogle={handleSignInGoogle}
+        onSignInEmail={handleSignInEmail}
+        onSignUpEmail={handleSignUpEmail}
+        onResendVerification={handleResendVerification}
+        onRefreshVerification={handleRefreshVerification}
+        onSendPasswordReset={handleSendPasswordReset}
         onSignOut={handleSignOut}
         onUpdateProfile={handleUpdateProfile}
+        onStartOfflineSetup={() => {
+          setDrawerOpen(false);
+          setSetupOpen(true);
+        }}
         onCreateOnlineMatch={handleCreateOnlineMatch}
         onJoinOnlineMatch={handleJoinOnlineMatch}
         onOpenExistingMatch={handleEnterOnlineMatch}

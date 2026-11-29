@@ -22,6 +22,10 @@ import {
   X,
   MessageSquare,
   Send,
+  Mail,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -31,20 +35,33 @@ import {
   type PlayerProfile,
 } from '../types/chess';
 import { getRankTier } from '../firebase/multiplayerService';
+import { formatAuthError } from '../firebase/client';
+import type { LocalMatchSummary, LocalPlayerIdentity } from '../platform/localProfile';
 import { soundEngine } from '../audio/soundEngine';
 import { computePuzzleStreakSummary } from '../utils/puzzleStreak';
 import { generateProfileShareCard, triggerImageDownload } from '../utils/profileShareCard';
+
+export type OnlineSubView = 'play' | 'rankings' | 'profile';
 
 interface OnlineHubTabProps {
   authUser: User | null;
   authLoading: boolean;
   isOnlineNetwork: boolean;
   playerProfile: PlayerProfile | null;
+  localIdentity: LocalPlayerIdentity;
+  localSummary: LocalMatchSummary;
   leaderboard: PlayerProfile[];
   openMatches: OnlineMatchDoc[];
   myMatches: OnlineMatchDoc[];
   activeOnlineMatch: OnlineMatchDoc | null;
+  subView?: OnlineSubView;
+  onSubViewChange?: (view: OnlineSubView) => void;
   onSignInGoogle: () => Promise<void>;
+  onSignInEmail: (email: string, password: string) => Promise<void>;
+  onSignUpEmail: (email: string, password: string, displayName: string) => Promise<void>;
+  onResendVerification: () => Promise<void>;
+  onRefreshVerification: () => Promise<boolean>;
+  onSendPasswordReset: (email: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onUpdateProfile: (displayName: string, bio: string) => Promise<void>;
   onCreateOnlineMatch: (opts: {
@@ -56,6 +73,7 @@ interface OnlineHubTabProps {
   onOpenExistingMatch: (match: OnlineMatchDoc) => void;
   onAbortWaitingMatch: (matchId: string) => Promise<void>;
   onReplayOnlineMatch: (match: OnlineMatchDoc) => void;
+  onStartOfflineSetup?: () => void;
   // Real-time Ranked Match Chat
   matchMessages: MatchChatMessage[];
   onSendMatchMessage: (text: string) => Promise<void>;
@@ -66,8 +84,6 @@ interface OnlineHubTabProps {
   solvedPuzzlesCount: number;
   onStartDailyPuzzle: () => void;
 }
-
-type SubView = 'play' | 'rankings' | 'profile';
 
 const QUICK_CHAT_PHRASES = ['GLHF!', 'Nice move!', 'Well played', 'GG!'] as const;
 
@@ -84,11 +100,20 @@ export function OnlineHubTab({
   authLoading,
   isOnlineNetwork,
   playerProfile,
+  localIdentity,
+  localSummary,
   leaderboard,
   openMatches,
   myMatches,
   activeOnlineMatch,
+  subView: controlledSubView,
+  onSubViewChange,
   onSignInGoogle,
+  onSignInEmail,
+  onSignUpEmail,
+  onResendVerification,
+  onRefreshVerification,
+  onSendPasswordReset,
   onSignOut,
   onUpdateProfile,
   onCreateOnlineMatch,
@@ -96,6 +121,7 @@ export function OnlineHubTab({
   onOpenExistingMatch,
   onAbortWaitingMatch,
   onReplayOnlineMatch,
+  onStartOfflineSetup,
   matchMessages,
   onSendMatchMessage,
   puzzleSolvedDates,
@@ -104,14 +130,26 @@ export function OnlineHubTab({
   solvedPuzzlesCount,
   onStartDailyPuzzle,
 }: OnlineHubTabProps) {
-  const [subView, setSubView] = useState<SubView>('play');
+  const [internalSubView, setInternalSubView] = useState<OnlineSubView>('play');
+  const subView = controlledSubView ?? internalSubView;
+  const setSubView = (next: OnlineSubView) => {
+    setInternalSubView(next);
+    onSubViewChange?.(next);
+  };
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [feedbackInfo, setFeedbackInfo] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
+
+  // Authentication form state (Email/Password works cleanly on both Android APK & Web)
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [authEmail, setAuthEmail] = useState<string>('');
+  const [authPassword, setAuthPassword] = useState<string>('');
+  const [authDisplayName, setAuthDisplayName] = useState<string>(localIdentity.displayName);
 
   // Create room form state
   const [preferredColor, setPreferredColor] = useState<'w' | 'b' | 'random'>('random');
-  const [timeControlId, setTimeControlId] = useState<string>('10+0');
+  const [timeControlId, setTimeControlId] = useState<string>('5+0');
   const [isPublicRoom, setIsPublicRoom] = useState<boolean>(true);
   const [joinCode, setJoinCode] = useState<string>('');
 
@@ -123,8 +161,12 @@ export function OnlineHubTab({
 
   // Profile editor state
   const [editingProfile, setEditingProfile] = useState<boolean>(false);
-  const [draftName, setDraftName] = useState<string>(playerProfile?.displayName ?? '');
-  const [draftBio, setDraftBio] = useState<string>(playerProfile?.bio ?? '');
+  const [draftName, setDraftName] = useState<string>(
+    playerProfile?.displayName ?? localIdentity.displayName
+  );
+  const [draftBio, setDraftBio] = useState<string>(
+    playerProfile?.bio ?? localIdentity.bio
+  );
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -175,11 +217,93 @@ export function OnlineHubTab({
   const handleSignIn = async () => {
     soundEngine.playUiClick();
     setFeedbackError(null);
+    setFeedbackInfo(null);
     setBusyAction('signin');
     try {
       await onSignInGoogle();
     } catch (err) {
-      setFeedbackError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      setFeedbackError(formatAuthError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleEmailAuthSubmit = async () => {
+    const emailTrim = authEmail.trim();
+    if (!emailTrim || !authPassword) {
+      setFeedbackError('Enter your email and password.');
+      return;
+    }
+    soundEngine.playUiClick();
+    setFeedbackError(null);
+    setFeedbackInfo(null);
+    setBusyAction('email');
+    try {
+      if (authMode === 'signup') {
+        await onSignUpEmail(emailTrim, authPassword, authDisplayName.trim() || localIdentity.displayName);
+        setFeedbackInfo(
+          'Account created! Check your inbox for a verification email to activate online ranked matches.'
+        );
+      } else {
+        await onSignInEmail(emailTrim, authPassword);
+        setAuthPassword('');
+      }
+    } catch (err) {
+      setFeedbackError(formatAuthError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    const emailTrim = authEmail.trim();
+    if (!emailTrim) {
+      setFeedbackError('Enter your email address first to reset your password.');
+      return;
+    }
+    soundEngine.playUiClick();
+    setFeedbackError(null);
+    setFeedbackInfo(null);
+    setBusyAction('reset');
+    try {
+      await onSendPasswordReset(emailTrim);
+      setFeedbackInfo(`Password reset link sent to ${emailTrim}.`);
+    } catch (err) {
+      setFeedbackError(formatAuthError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResendVerificationEmail = async () => {
+    soundEngine.playUiClick();
+    setFeedbackError(null);
+    setFeedbackInfo(null);
+    setBusyAction('resend');
+    try {
+      await onResendVerification();
+      setFeedbackInfo('Verification email sent! Open the link in your inbox, then tap Refresh Status.');
+    } catch (err) {
+      setFeedbackError(formatAuthError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRefreshVerificationStatus = async () => {
+    soundEngine.playUiClick();
+    setFeedbackError(null);
+    setFeedbackInfo(null);
+    setBusyAction('refresh');
+    try {
+      const verified = await onRefreshVerification();
+      if (verified) {
+        setFeedbackInfo('Email verified! Ranked Multiplayer and Global Profile are now active.');
+      } else {
+        setFeedbackError('Email is still unverified. Open the link in your email inbox first.');
+      }
+    } catch (err) {
+      setFeedbackError(formatAuthError(err));
     } finally {
       setBusyAction(null);
     }
@@ -232,14 +356,23 @@ export function OnlineHubTab({
     }
   };
 
+  const isVerifiedAccount = Boolean(authUser && authUser.emailVerified);
+  const canPlayRanked = Boolean(isVerifiedAccount && playerProfile);
+  const activeDisplayName = playerProfile?.displayName || authUser?.displayName || localIdentity.displayName;
+  const activeBio = playerProfile?.bio || localIdentity.bio;
+  const activeRating = playerProfile?.rating ?? localSummary.estimatedRating;
+  const activePeakRating = playerProfile?.peakRating ?? Math.max(activeRating, localSummary.estimatedRating);
+  const effectiveWins = playerProfile?.wins ?? localSummary.wins;
+  const effectiveDraws = playerProfile?.draws ?? localSummary.draws;
+  const effectiveLosses = playerProfile?.losses ?? localSummary.losses;
+  const totalGames = playerProfile?.gamesPlayed ?? localSummary.gamesPlayed;
+  const winPct = totalGames > 0 ? Math.round((effectiveWins / totalGames) * 100) : 0;
+  const drawPct = totalGames > 0 ? Math.round((effectiveDraws / totalGames) * 100) : 0;
+  const lossPct = totalGames > 0 ? Math.max(0, 100 - winPct - drawPct) : 0;
+
   const myRankPosition = playerProfile
     ? leaderboard.findIndex((p) => p.uid === playerProfile.uid) + 1
     : 0;
-
-  const totalGames = playerProfile?.gamesPlayed ?? 0;
-  const winPct = totalGames > 0 ? Math.round(((playerProfile?.wins ?? 0) / totalGames) * 100) : 0;
-  const drawPct = totalGames > 0 ? Math.round(((playerProfile?.draws ?? 0) / totalGames) * 100) : 0;
-  const lossPct = totalGames > 0 ? Math.max(0, 100 - winPct - drawPct) : 0;
 
   const ongoingMyMatches = myMatches.filter(
     (m) => m.status === 'active' || m.status === 'waiting'
@@ -250,25 +383,27 @@ export function OnlineHubTab({
   const handleGenerateShareCard = () => {
     soundEngine.playUiClick();
     const peakOnline = playerProfile ? Math.max(playerProfile.peakRating, playerProfile.rating) : 0;
-    const highestRating = Math.max(peakOnline, puzzleRating);
+    const highestRating = Math.max(peakOnline, puzzleRating, localSummary.estimatedRating);
     const highestRatingSource =
       playerProfile && peakOnline >= puzzleRating
         ? 'Peak Online Elo Rating'
-        : 'Highest Tactical Puzzle Rating';
+        : puzzleSolvedDates.length > 0 && puzzleRating >= localSummary.estimatedRating
+          ? 'Highest Tactical Puzzle Rating'
+          : 'Estimated Local Studio Rating';
     const rankLabel = playerProfile
       ? getRankTier(highestRating).label
-      : streakSummary.currentTier?.title ?? 'Tactical Challenger';
+      : streakSummary.currentTier?.title ?? getRankTier(highestRating).label;
 
     const generated = generateProfileShareCard({
-      displayName: playerProfile?.displayName || 'ChessNova Player',
+      displayName: activeDisplayName,
       rankLabel,
       highestRating,
       highestRatingSource,
-      onlineRating: playerProfile ? playerProfile.rating : null,
+      onlineRating: playerProfile ? playerProfile.rating : localSummary.estimatedRating,
       puzzleRating,
-      wins: playerProfile?.wins,
-      draws: playerProfile?.draws,
-      losses: playerProfile?.losses,
+      wins: effectiveWins,
+      draws: effectiveDraws,
+      losses: effectiveLosses,
       solvedPuzzlesCount,
       dateKey: dailyDateKey,
       streak: streakSummary,
@@ -485,6 +620,200 @@ export function OnlineHubTab({
     </section>
   );
 
+  const renderAuthCard = () => {
+    if (authUser && !authUser.emailVerified) {
+      return (
+        <section className="p-4 rounded-xl bg-[#151822] border border-amber-400/40 space-y-3">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h4 className="text-xs font-semibold text-[#F4F1EA]">
+                Verify Your Email to Activate Online Ranked
+              </h4>
+              <p className="text-[11px] text-[#9C9990] leading-relaxed">
+                Signed in as <span className="text-[#E6E2D8] font-medium">{authUser.email}</span>.
+                Open the verification link sent to your inbox, then tap Refresh Status below.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={busyAction !== null || !isOnlineNetwork}
+              onClick={handleRefreshVerificationStatus}
+              className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] disabled:opacity-45 text-[#111216] text-xs font-semibold cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{busyAction === 'refresh' ? 'Checking...' : 'Refresh Status'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null || !isOnlineNetwork}
+              onClick={handleResendVerificationEmail}
+              className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#1D2230] hover:bg-[#272D3F] border border-white/12 text-xs text-[#E6E2D8] cursor-pointer"
+            >
+              <Mail className="w-3.5 h-3.5 text-[#D4A359]" />
+              <span>{busyAction === 'resend' ? 'Sending...' : 'Resend Link'}</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playUiClick();
+              void onSignOut();
+            }}
+            className="w-full py-1.5 rounded-md bg-white/6 hover:bg-white/10 text-[11px] text-[#B8B4A9] cursor-pointer"
+          >
+            Sign Out / Switch Account
+          </button>
+        </section>
+      );
+    }
+
+    if (authUser) return null;
+
+    return (
+      <section className="p-4 rounded-xl bg-[#151822] border border-[#D4A359]/35 space-y-3">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-[#D4A359]/15 border border-[#D4A359]/40 flex items-center justify-center shrink-0">
+            <KeyRound className="w-4 h-4 text-[#D4A359]" />
+          </div>
+          <div className="space-y-0.5">
+            <h3 className="text-xs font-semibold text-[#F4F1EA]">
+              ChessNova Account &amp; Cloud Sync
+            </h3>
+            <p className="text-[11px] text-[#9C9990] leading-relaxed">
+              Sign in with Email or Google to play live ranked matches, save cloud ratings, and
+              join global leaderboards.
+            </p>
+          </div>
+        </div>
+
+        {/* Sign In vs Create Account Segmented Control */}
+        <div className="grid grid-cols-2 gap-1 bg-[#101219] p-1 rounded-lg border border-white/8">
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode('signin');
+              setFeedbackError(null);
+              setFeedbackInfo(null);
+            }}
+            className={`py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+              authMode === 'signin'
+                ? 'bg-[#D4A359] text-[#111216]'
+                : 'text-[#B8B4A9] hover:text-[#F4F1EA]'
+            }`}
+          >
+            Sign In
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode('signup');
+              setFeedbackError(null);
+              setFeedbackInfo(null);
+            }}
+            className={`py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+              authMode === 'signup'
+                ? 'bg-[#D4A359] text-[#111216]'
+                : 'text-[#B8B4A9] hover:text-[#F4F1EA]'
+            }`}
+          >
+            Create Account
+          </button>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleEmailAuthSubmit();
+          }}
+          className="space-y-2"
+        >
+          {authMode === 'signup' && (
+            <input
+              type="text"
+              value={authDisplayName}
+              onChange={(e) => setAuthDisplayName(e.target.value)}
+              placeholder="Display Name (e.g. GrandmasterSam)"
+              maxLength={48}
+              className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-2 text-xs text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
+            />
+          )}
+          <input
+            type="email"
+            value={authEmail}
+            onChange={(e) => setAuthEmail(e.target.value)}
+            placeholder="Email address"
+            autoComplete="email"
+            className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-2 text-xs text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
+          />
+          <input
+            type="password"
+            value={authPassword}
+            onChange={(e) => setAuthPassword(e.target.value)}
+            placeholder={authMode === 'signup' ? 'Password (min 6 characters)' : 'Password'}
+            autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+            className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-2 text-xs text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
+          />
+
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            {authMode === 'signin' ? (
+              <button
+                type="button"
+                disabled={busyAction !== null || !isOnlineNetwork}
+                onClick={() => void handleForgotPassword()}
+                className="text-[11px] text-[#D4A359] hover:underline cursor-pointer"
+              >
+                Forgot password?
+              </button>
+            ) : (
+              <span className="text-[10px] text-[#9C9990]">
+                Verification link sent on sign up
+              </span>
+            )}
+            <button
+              type="submit"
+              disabled={authLoading || busyAction !== null || !isOnlineNetwork}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] disabled:opacity-45 text-[#111216] text-xs font-semibold cursor-pointer"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>
+                {busyAction === 'email'
+                  ? 'Please wait...'
+                  : authMode === 'signup'
+                    ? 'Register & Verify'
+                    : 'Sign In'}
+              </span>
+            </button>
+          </div>
+        </form>
+
+        <div className="relative flex items-center py-0.5">
+          <div className="flex-grow border-t border-white/10" />
+          <span className="px-2 text-[10px] uppercase tracking-wider text-[#7D7A72]">or</span>
+          <div className="flex-grow border-t border-white/10" />
+        </div>
+
+        <button
+          type="button"
+          disabled={authLoading || busyAction !== null || !isOnlineNetwork}
+          onClick={handleSignIn}
+          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#1E2230] hover:bg-[#272D3F] border border-white/12 disabled:opacity-45 text-[#F4F1EA] text-xs font-semibold transition-colors cursor-pointer"
+        >
+          <LogIn className="w-3.5 h-3.5 text-[#D4A359]" />
+          <span>
+            {authLoading || busyAction === 'signin'
+              ? 'Connecting Google Account...'
+              : 'Continue with Google'}
+          </span>
+        </button>
+      </section>
+    );
+  };
+
   return (
     <div className="space-y-4">
       {/* Connection & Mode Summary */}
@@ -497,141 +826,148 @@ export function OnlineHubTab({
           )}
           <span className="text-[#E6E2D8] font-medium">
             {isOnlineNetwork
-              ? authUser
+              ? canPlayRanked
                 ? 'Online · Ranked Multiplayer Active'
-                : 'Online Ready · Sign In to Play Ranked'
-              : 'Offline Mode · AI, Local 2P & Puzzles Ready'}
+                : authUser
+                  ? 'Signed In · Verify Email for Ranked'
+                  : 'Online Ready · Sign In or Play Offline'
+              : 'Offline Mode · Local Profile, AI, 2P & Puzzles Ready'}
           </span>
         </div>
       </div>
 
-      {/* Signed-Out State: Google Sign-In Gate + Local Puzzle Streak Summary */}
-      {!authUser ? (
-        <div className="space-y-4">
-          <section className="p-4 rounded-xl bg-[#151822] border border-[#D4A359]/30 space-y-3.5">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-lg bg-[#D4A359]/15 border border-[#D4A359]/40 flex items-center justify-center shrink-0">
-                <Globe className="w-4 h-4 text-[#D4A359]" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-[#F4F1EA]">
-                  Online Multiplayer &amp; Global Rankings
-                </h3>
-                <p className="text-xs text-[#9C9990] leading-relaxed">
-                  Sign in with Google to challenge live opponents, track your official Elo rating,
-                  win/loss record, and climb the global leaderboard. Offline AI, Pass &amp; Play,
-                  and Tactical Drills remain available anytime.
-                </p>
-              </div>
+      {/* Unified Player Identity Banner (Always visible Offline or Online) */}
+      <div className="p-3 rounded-lg bg-[#151822] border border-white/10 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {playerProfile?.photoURL ? (
+            <img
+              src={playerProfile.photoURL}
+              alt={activeDisplayName}
+              referrerPolicy="no-referrer"
+              className="w-9 h-9 rounded-full border border-[#D4A359]/50 object-cover shrink-0"
+            />
+          ) : (
+            <div className="w-9 h-9 rounded-full bg-[#242836] border border-[#D4A359]/40 flex items-center justify-center text-xs font-semibold text-[#D4A359] shrink-0">
+              {activeDisplayName.slice(0, 2).toUpperCase()}
             </div>
-
-            {feedbackError && <p className="text-xs text-red-400">{feedbackError}</p>}
-
-            <button
-              type="button"
-              disabled={authLoading || busyAction === 'signin' || !isOnlineNetwork}
-              onClick={handleSignIn}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] disabled:opacity-45 text-[#111216] text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>
-                {authLoading || busyAction === 'signin'
-                  ? 'Connecting Google Account...'
-                  : 'Continue with Google'}
+          )}
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-[#F4F1EA] truncate">
+                {activeDisplayName}
               </span>
-            </button>
-          </section>
-
-          {renderPuzzleStreakCard(true)}
-          {renderShareCardPreview()}
-        </div>
-      ) : (
-        <>
-          {/* Compact Player Banner + Sub-View Tabs */}
-          {playerProfile && (
-            <div className="p-3 rounded-lg bg-[#151822] border border-white/10 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                {playerProfile.photoURL ? (
-                  <img
-                    src={playerProfile.photoURL}
-                    alt={playerProfile.displayName}
-                    referrerPolicy="no-referrer"
-                    className="w-9 h-9 rounded-full border border-[#D4A359]/50 object-cover shrink-0"
-                  />
-                ) : (
-                  <div className="w-9 h-9 rounded-full bg-[#242836] border border-[#D4A359]/40 flex items-center justify-center text-xs font-semibold text-[#D4A359] shrink-0">
-                    {playerProfile.displayName.slice(0, 2).toUpperCase()}
-                  </div>
-                )}
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#F4F1EA] truncate">
-                    {playerProfile.displayName}
-                  </div>
-                  <div className="text-[11px] font-mono-tabular text-[#9C9990] flex items-center gap-1.5">
-                    <span className={getRankTier(playerProfile.rating).colorClass}>
-                      {getRankTier(playerProfile.rating).label}
-                    </span>
-                    <span>·</span>
-                    <span className="text-[#D4A359] font-semibold">{playerProfile.rating} Elo</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="text-right shrink-0">
-                <div className="text-[11px] font-mono-tabular text-[#E6E2D8]">
-                  {playerProfile.wins}W-{playerProfile.losses}L-{playerProfile.draws}D
-                </div>
-                {myRankPosition > 0 && (
-                  <div className="text-[10px] font-mono-tabular text-[#9C9990]">
-                    Rank #{myRankPosition}
-                  </div>
-                )}
-              </div>
+              {canPlayRanked && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-[9px] font-semibold text-emerald-300 border border-emerald-400/30">
+                  Cloud
+                </span>
+              )}
             </div>
-          )}
-
-          {/* Sub-Navigation */}
-          <div className="grid grid-cols-3 gap-1 bg-[#171A24] p-1 rounded-lg">
-            {(
-              [
-                { id: 'play', label: 'Multiplayer', icon: Swords },
-                { id: 'rankings', label: 'Rankings', icon: Trophy },
-                { id: 'profile', label: 'Profile', icon: UserIcon },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = subView === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    soundEngine.playUiClick();
-                    setSubView(tab.id);
-                    setFeedbackError(null);
-                  }}
-                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#D4A359] text-[#111216] font-semibold'
-                      : 'text-[#B8B4A9] hover:text-[#F4F1EA]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+            <div className="text-[11px] font-mono-tabular text-[#9C9990] flex items-center gap-1.5">
+              <span className={getRankTier(activeRating).colorClass}>
+                {getRankTier(activeRating).label}
+              </span>
+              <span>·</span>
+              <span className="text-[#D4A359] font-semibold">
+                {activeRating} {playerProfile ? 'Elo' : 'Est.'}
+              </span>
+            </div>
           </div>
+        </div>
 
-          {feedbackError && (
-            <div className="px-3 py-2 rounded-lg bg-red-500/12 border border-red-400/35 text-xs text-red-300">
-              {feedbackError}
+        <div className="text-right shrink-0">
+          <div className="text-[11px] font-mono-tabular text-[#E6E2D8]">
+            {effectiveWins}W-{effectiveLosses}L-{effectiveDraws}D
+          </div>
+          <div className="text-[10px] font-mono-tabular text-[#9C9990]">
+            {myRankPosition > 0
+              ? `Rank #${myRankPosition}`
+              : playerProfile
+                ? 'Unranked'
+                : 'Local Profile'}
+          </div>
+        </div>
+      </div>
+
+      {/* Sub-Navigation (Always available: Multiplayer | Profile | Rankings) */}
+      <div className="grid grid-cols-3 gap-1 bg-[#171A24] p-1 rounded-lg">
+        {(
+          [
+            { id: 'play', label: 'Multiplayer', icon: Swords },
+            { id: 'profile', label: 'Profile', icon: UserIcon },
+            { id: 'rankings', label: 'Rankings', icon: Trophy },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = subView === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick();
+                setSubView(tab.id);
+                setFeedbackError(null);
+                setFeedbackInfo(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#D4A359] text-[#111216] font-semibold'
+                  : 'text-[#B8B4A9] hover:text-[#F4F1EA]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {feedbackError && (
+        <div className="px-3 py-2 rounded-lg bg-red-500/12 border border-red-400/35 text-xs text-red-300">
+          {feedbackError}
+        </div>
+      )}
+
+      {feedbackInfo && (
+        <div className="px-3 py-2 rounded-lg bg-emerald-500/12 border border-emerald-400/35 text-xs text-emerald-300">
+          {feedbackInfo}
+        </div>
+      )}
+
+      {/* SUB-VIEW 1: LIVE MULTIPLAYER LOBBY & ROOMS */}
+      {subView === 'play' && !canPlayRanked && (
+        <div className="space-y-4">
+          {renderAuthCard()}
+
+          <section className="p-3.5 rounded-lg bg-[#151822] border border-white/10 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#F4F1EA]">
+              <Globe className="w-3.5 h-3.5 text-[#D4A359]" />
+              <span>How Online Play Works</span>
             </div>
-          )}
+            <ol className="text-[11px] text-[#9C9990] space-y-1 list-decimal list-inside leading-relaxed">
+              <li>Create or sign in with your verified ChessNova email (or Google on Web).</li>
+              <li>Tap Create Live Match for a public challenge or private 6-letter Room Code.</li>
+              <li>Share the Room Code with a friend to play live 3D chess with synced clocks and chat.</li>
+            </ol>
+            {onStartOfflineSetup && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  onStartOfflineSetup();
+                }}
+                className="w-full mt-2 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#1E2230] hover:bg-[#272C3D] border border-white/10 text-xs font-medium text-[#E8C884] cursor-pointer"
+              >
+                <Swords className="w-3.5 h-3.5 text-[#D4A359]" />
+                <span>Play 2P Local / Fast Bot Offline</span>
+              </button>
+            )}
+          </section>
+        </div>
+      )}
 
-          {/* SUB-VIEW 1: LIVE MULTIPLAYER LOBBY & ROOMS */}
-          {subView === 'play' && (
-            <div className="space-y-4">
+      {subView === 'play' && canPlayRanked && (
+        <div className="space-y-4">
               {/* Waiting Room Invite Card if user is currently waiting */}
               {activeOnlineMatch && activeOnlineMatch.status === 'waiting' && (
                 <section className="p-3.5 rounded-lg bg-[#191D29] border border-[#D4A359]/50 space-y-2.5">
@@ -918,7 +1254,7 @@ export function OnlineHubTab({
                   <div className="space-y-1.5">
                     {ongoingMyMatches.map((m) => {
                       const isCurrent = activeOnlineMatch?.matchId === m.matchId;
-                      const oppName = m.whiteUid === authUser.uid ? m.blackName : m.whiteName;
+                      const oppName = m.whiteUid === authUser?.uid ? m.blackName : m.whiteName;
                       return (
                         <button
                           key={m.matchId}
@@ -954,10 +1290,10 @@ export function OnlineHubTab({
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-semibold text-[#F4F1EA]">Open Public Lobby</h4>
                   <span className="text-[11px] font-mono-tabular text-[#9C9990]">
-                    {openMatches.filter((m) => m.creatorUid !== authUser.uid).length} open
+                    {openMatches.filter((m) => m.creatorUid !== authUser?.uid).length} open
                   </span>
                 </div>
-                {openMatches.filter((m) => m.creatorUid !== authUser.uid).length === 0 ? (
+                {openMatches.filter((m) => m.creatorUid !== authUser?.uid).length === 0 ? (
                   <p className="text-xs text-[#9C9990] py-3 text-center bg-[#141720] rounded-lg border border-white/6">
                     No open challenges right now. Create a public match or share a room code with a
                     friend.
@@ -965,7 +1301,7 @@ export function OnlineHubTab({
                 ) : (
                   <div className="space-y-1.5">
                     {openMatches
-                      .filter((m) => m.creatorUid !== authUser.uid)
+                      .filter((m) => m.creatorUid !== authUser?.uid)
                       .map((m) => {
                         const hostName = m.whiteUid ? m.whiteName : m.blackName;
                         const hostRating = m.whiteUid ? m.whiteRating : m.blackRating;
@@ -1018,14 +1354,34 @@ export function OnlineHubTab({
                 </span>
               </div>
 
-              {leaderboard.length === 0 ? (
+              {!authUser ? (
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-lg bg-[#151822] border border-white/10 flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-semibold text-[#F4F1EA]">
+                        Your Local Studio Benchmark
+                      </div>
+                      <div className="text-[11px] text-[#9C9990]">
+                        {activeDisplayName} · {effectiveWins}W-{effectiveLosses}L-{effectiveDraws}D
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-base font-mono-tabular font-bold text-[#D4A359]">
+                        {activeRating}
+                      </div>
+                      <div className="text-[10px] text-[#9C9990]">Est. Rating</div>
+                    </div>
+                  </div>
+                  {renderAuthCard()}
+                </div>
+              ) : leaderboard.length === 0 ? (
                 <p className="text-xs text-[#9C9990] py-6 text-center">
                   Loading player rankings...
                 </p>
               ) : (
                 <div className="space-y-1.5">
                   {leaderboard.map((p, idx) => {
-                    const isMe = p.uid === authUser.uid;
+                    const isMe = p.uid === authUser?.uid;
                     const rankNum = idx + 1;
                     const tier = getRankTier(p.rating);
                     const pWinPct =
@@ -1093,20 +1449,22 @@ export function OnlineHubTab({
             </section>
           )}
 
-          {/* SUB-VIEW 3: PLAYER PROFILE, WIN/LOSS CALCULATION & ONLINE HISTORY */}
-          {subView === 'profile' && playerProfile && (
+          {/* SUB-VIEW 3: PLAYER PROFILE, WIN/LOSS CALCULATION & ACCOUNT AUTH */}
+          {subView === 'profile' && (
             <div className="space-y-4">
               {/* Career Rating & Win/Loss/Draw Breakdown */}
               <section className="p-3.5 rounded-lg bg-[#151822] border border-white/10 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-[11px] text-[#9C9990]">Official Online Rating</div>
+                    <div className="text-[11px] text-[#9C9990]">
+                      {playerProfile ? 'Official Online Rating' : 'Local Studio Rating'}
+                    </div>
                     <div className="flex items-baseline gap-2 mt-0.5">
                       <span className="text-2xl font-mono-tabular font-bold text-[#D4A359]">
-                        {playerProfile.rating}
+                        {activeRating}
                       </span>
-                      <span className={`text-xs font-semibold ${getRankTier(playerProfile.rating).colorClass}`}>
-                        {getRankTier(playerProfile.rating).label}
+                      <span className={`text-xs font-semibold ${getRankTier(activeRating).colorClass}`}>
+                        {getRankTier(activeRating).label}
                       </span>
                     </div>
                   </div>
@@ -1118,10 +1476,10 @@ export function OnlineHubTab({
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#D4A359]/18 hover:bg-[#D4A359]/30 border border-[#D4A359]/45 text-[11px] font-semibold text-[#E8C884] transition-colors cursor-pointer"
                     >
                       <Share2 className="w-3 h-3" />
-                      <span>Share</span>
+                      <span>Share Card</span>
                     </button>
                     <div className="text-[11px] font-mono-tabular text-[#9C9990]">
-                      Peak {playerProfile.peakRating} · {myRankPosition > 0 ? `#${myRankPosition}` : 'Unranked'}
+                      Peak {activePeakRating} · {myRankPosition > 0 ? `#${myRankPosition}` : playerProfile ? 'Unranked' : 'Offline Profile'}
                     </div>
                   </div>
                 </div>
@@ -1129,9 +1487,9 @@ export function OnlineHubTab({
                 {/* Win / Draw / Loss Ratio Bar */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] font-mono-tabular">
-                    <span className="text-emerald-400">Wins {playerProfile.wins} ({winPct}%)</span>
-                    <span className="text-[#B8B4A9]">Draws {playerProfile.draws}</span>
-                    <span className="text-rose-400">Losses {playerProfile.losses}</span>
+                    <span className="text-emerald-400">Wins {effectiveWins} ({winPct}%)</span>
+                    <span className="text-[#B8B4A9]">Draws {effectiveDraws}</span>
+                    <span className="text-rose-400">Losses {effectiveLosses}</span>
                   </div>
                   <div className="h-2 rounded-full bg-[#242836] overflow-hidden flex">
                     {totalGames > 0 ? (
@@ -1150,7 +1508,7 @@ export function OnlineHubTab({
                   <div className="p-2 rounded-md bg-[#101219] border border-white/6">
                     <div className="text-[10px] text-[#9C9990]">Matches</div>
                     <div className="text-sm font-mono-tabular font-semibold text-[#F4F1EA]">
-                      {playerProfile.gamesPlayed}
+                      {totalGames}
                     </div>
                   </div>
                   <div className="p-2 rounded-md bg-[#101219] border border-white/6">
@@ -1159,17 +1517,20 @@ export function OnlineHubTab({
                       Streak
                     </div>
                     <div className="text-sm font-mono-tabular font-semibold text-[#F4F1EA]">
-                      {playerProfile.winStreak}
+                      {playerProfile?.winStreak ?? streakSummary.currentDays}
                     </div>
                   </div>
                   <div className="p-2 rounded-md bg-[#101219] border border-white/6">
                     <div className="text-[10px] text-[#9C9990]">Best Streak</div>
                     <div className="text-sm font-mono-tabular font-semibold text-[#D4A359]">
-                      {playerProfile.bestStreak}
+                      {playerProfile?.bestStreak ?? streakSummary.currentDays}
                     </div>
                   </div>
                 </div>
               </section>
+
+              {/* Account Authentication Gate (if signed out or verification pending) */}
+              {renderAuthCard()}
 
               {/* Shareable Summary Card Preview & PNG Download */}
               {renderShareCardPreview()}
@@ -1177,7 +1538,7 @@ export function OnlineHubTab({
               {/* Consecutive-Day Puzzle Streak & Achievement Progress */}
               {renderPuzzleStreakCard(false)}
 
-              {/* Editable Display Name & Bio */}
+              {/* Editable Display Name & Bio (Always works offline & online) */}
               <section className="p-3.5 rounded-lg bg-[#151822] border border-white/8 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-semibold text-[#F4F1EA]">Player Identity</h4>
@@ -1185,8 +1546,8 @@ export function OnlineHubTab({
                     <button
                       type="button"
                       onClick={() => {
-                        setDraftName(playerProfile.displayName);
-                        setDraftBio(playerProfile.bio);
+                        setDraftName(activeDisplayName);
+                        setDraftBio(activeBio);
                         setEditingProfile(true);
                       }}
                       className="text-[11px] text-[#D4A359] hover:underline cursor-pointer"
@@ -1234,13 +1595,13 @@ export function OnlineHubTab({
                   </div>
                 ) : (
                   <div className="space-y-1 text-xs">
-                    <div className="text-[#E6E2D8] font-medium">{playerProfile.displayName}</div>
+                    <div className="text-[#E6E2D8] font-medium">{activeDisplayName}</div>
                     <p className="text-[#9C9990] leading-relaxed">
-                      {playerProfile.bio || 'No bio set yet.'}
+                      {activeBio || 'No bio set yet.'}
                     </p>
-                    {authUser.email && (
+                    {authUser?.email && (
                       <div className="text-[11px] text-[#7D7A72] pt-1">
-                        Private Account: {authUser.email}
+                        Account: {authUser.email} {authUser.emailVerified ? '(Verified)' : '(Unverified)'}
                       </div>
                     )}
                   </div>
@@ -1248,79 +1609,81 @@ export function OnlineHubTab({
               </section>
 
               {/* Recent Online Match History */}
-              <section className="space-y-2 pt-2 border-t border-white/10">
-                <h4 className="text-xs font-semibold text-[#F4F1EA]">Recent Online Matches</h4>
-                {finishedMyMatches.length === 0 ? (
-                  <p className="text-xs text-[#9C9990]">
-                    Completed online matches appear here with Elo deltas and full board replay.
-                  </p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {finishedMyMatches.slice(0, 12).map((m) => {
-                      const isWhite = m.whiteUid === authUser.uid;
-                      const oppName = isWhite ? m.blackName : m.whiteName;
-                      const myDelta = isWhite ? m.whiteEloDelta : m.blackEloDelta;
-                      const outcome =
-                        m.winner === 'draw'
-                          ? 'Draw'
-                          : (isWhite && m.winner === 'w') || (!isWhite && m.winner === 'b')
-                            ? 'Win'
-                            : 'Loss';
-                      const outcomeColor =
-                        outcome === 'Win'
-                          ? 'text-emerald-400'
-                          : outcome === 'Loss'
-                            ? 'text-rose-400'
-                            : 'text-[#B8B4A9]';
+              {authUser && (
+                <section className="space-y-2 pt-2 border-t border-white/10">
+                  <h4 className="text-xs font-semibold text-[#F4F1EA]">Recent Online Matches</h4>
+                  {finishedMyMatches.length === 0 ? (
+                    <p className="text-xs text-[#9C9990]">
+                      Completed online matches appear here with Elo deltas and full board replay.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {finishedMyMatches.slice(0, 12).map((m) => {
+                        const isWhite = m.whiteUid === authUser.uid;
+                        const oppName = isWhite ? m.blackName : m.whiteName;
+                        const myDelta = isWhite ? m.whiteEloDelta : m.blackEloDelta;
+                        const outcome =
+                          m.winner === 'draw'
+                            ? 'Draw'
+                            : (isWhite && m.winner === 'w') || (!isWhite && m.winner === 'b')
+                              ? 'Win'
+                              : 'Loss';
+                        const outcomeColor =
+                          outcome === 'Win'
+                            ? 'text-emerald-400'
+                            : outcome === 'Loss'
+                              ? 'text-rose-400'
+                              : 'text-[#B8B4A9]';
 
-                      return (
-                        <div
-                          key={m.matchId}
-                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#151822] border border-white/8"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 text-xs">
-                              <span className={`font-semibold ${outcomeColor}`}>{outcome}</span>
-                              <span className="text-[#F4F1EA] truncate">vs {oppName}</span>
+                        return (
+                          <div
+                            key={m.matchId}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#151822] border border-white/8"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 text-xs">
+                                <span className={`font-semibold ${outcomeColor}`}>{outcome}</span>
+                                <span className="text-[#F4F1EA] truncate">vs {oppName}</span>
+                              </div>
+                              <div className="text-[11px] text-[#9C9990] font-mono-tabular">
+                                {m.endReason} · {myDelta >= 0 ? `+${myDelta}` : myDelta} Elo
+                              </div>
                             </div>
-                            <div className="text-[11px] text-[#9C9990] font-mono-tabular">
-                              {m.endReason} · {myDelta >= 0 ? `+${myDelta}` : myDelta} Elo
-                            </div>
+                            {m.pgn && (
+                              <button
+                                type="button"
+                                onClick={() => onReplayOnlineMatch(m)}
+                                title="Replay match on board"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1E2230] hover:bg-[#2A3042] text-[11px] text-[#E6E2D8] cursor-pointer shrink-0"
+                              >
+                                <Play className="w-2.5 h-2.5 text-[#D4A359]" />
+                                <span>Replay</span>
+                              </button>
+                            )}
                           </div>
-                          {m.pgn && (
-                            <button
-                              type="button"
-                              onClick={() => onReplayOnlineMatch(m)}
-                              title="Replay match on board"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1E2230] hover:bg-[#2A3042] text-[11px] text-[#E6E2D8] cursor-pointer shrink-0"
-                            >
-                              <Play className="w-2.5 h-2.5 text-[#D4A359]" />
-                              <span>Replay</span>
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
 
-              {/* Sign Out */}
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playUiClick();
-                  void onSignOut();
-                }}
-                className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-lg bg-[#1A1D27] hover:bg-red-500/15 border border-white/10 text-xs text-[#C8C4BA] hover:text-red-300 transition-colors cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sign Out (Switch to Offline Mode)</span>
-              </button>
+              {/* Sign Out (when signed in & verified) */}
+              {authUser && authUser.emailVerified && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    void onSignOut();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-lg bg-[#1A1D27] hover:bg-red-500/15 border border-white/10 text-xs text-[#C8C4BA] hover:text-red-300 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out (Switch to Offline Mode)</span>
+                </button>
+              )}
             </div>
           )}
-        </>
-      )}
     </div>
   );
 }

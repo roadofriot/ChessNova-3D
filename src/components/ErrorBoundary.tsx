@@ -37,13 +37,29 @@ export class ErrorBoundary extends Component<Props, State> {
             <p className="text-xs text-[#B8B4A9] leading-relaxed break-words">
               {this.state.message}
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-xs font-semibold cursor-pointer"
-            >
-              Reload Studio
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] text-[#111216] text-xs font-semibold cursor-pointer"
+              >
+                Reload Studio
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    localStorage.removeItem('chessnova3d_active_v1');
+                  } catch {
+                    // ignore storage errors
+                  }
+                  window.location.reload();
+                }}
+                className="px-3.5 py-2 rounded-lg bg-[#1C202B] hover:bg-[#252A38] border border-white/12 text-[#E6E2D8] text-xs font-medium cursor-pointer"
+              >
+                Reset Session &amp; Reload
+              </button>
+            </div>
           </div>
         </div>
       );

@@ -1,9 +1,14 @@
 import { initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -84,15 +89,82 @@ async function testConnection(): Promise<void> {
 
 void testConnection();
 
+export function formatAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/email-already-in-use':
+      return 'This email already has an account. Try signing in instead.';
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters.';
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+      return 'Invalid email or password. Please check your credentials and try again.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Wait a moment before trying again.';
+    case 'auth/network-request-failed':
+      return 'Network unavailable. Check your internet connection and retry.';
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in window closed before completion.';
+    default:
+      return error instanceof Error ? error.message : 'Authentication request failed.';
+  }
+}
+
 export async function signInWithGoogle(): Promise<User> {
   const nativeBridge = getAndroidNativeBridge();
   if (nativeBridge) {
     throw new Error(
-      'Google Sign-In in the Android APK requires configuring Google Credential Manager (VITE_GOOGLE_WEB_CLIENT_ID & SHA-1 in Firebase Console). Offline 3D chess, fast bots, puzzles, and openings work without signing in.'
+      'Google OAuth popup is restricted inside Android WebView; use Email & Password Sign-In below (works natively in the APK) or open the web app.'
     );
   }
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
+}
+
+export async function signInWithEmail(email: string, password: string): Promise<User> {
+  const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return result.user;
+}
+
+export async function signUpWithEmail(
+  email: string,
+  password: string,
+  displayName: string
+): Promise<User> {
+  const result = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  const cleanName = displayName.trim().slice(0, 48);
+  if (cleanName) {
+    await updateProfile(result.user, { displayName: cleanName });
+  }
+  try {
+    await sendEmailVerification(result.user);
+  } catch (err) {
+    console.warn('Could not dispatch verification email immediately:', err);
+  }
+  return result.user;
+}
+
+export async function resendVerificationEmail(): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in first to send a verification email.');
+  }
+  await sendEmailVerification(auth.currentUser);
+}
+
+export async function refreshAuthUser(): Promise<User | null> {
+  if (!auth.currentUser) return null;
+  await auth.currentUser.reload();
+  return auth.currentUser;
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
 }
 
 export async function signOutGoogle(): Promise<void> {

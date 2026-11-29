@@ -1,9 +1,54 @@
 import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from '../types/chess';
+import { getAndroidNativeBridge } from '../platform/entitlements';
 
-// Procedural Web Audio API sound synthesizer with granular category toggles.
+// Procedural Web Audio API sound synthesizer + Voice Announcer (Android TTS & Web Speech).
 // Zero external audio files — works 100% offline with zero 404 risk.
 
-export type SoundCategory = 'uiClicks' | 'moveSounds' | 'gameEndFanfare';
+export type SoundCategory = 'uiClicks' | 'moveSounds' | 'gameEndFanfare' | 'voiceEnabled';
+
+const PIECE_SPEECH_NAMES: Record<string, string> = {
+  K: 'King',
+  Q: 'Queen',
+  R: 'Rook',
+  B: 'Bishop',
+  N: 'Knight',
+  P: 'Pawn',
+};
+
+export function formatChessMoveSpeech(
+  san: string,
+  color: 'w' | 'b',
+  options?: { isCheck?: boolean; isCheckmate?: boolean }
+): string {
+  const side = color === 'w' ? 'White' : 'Black';
+  const clean = san.replace(/[+#!?]+$/g, '');
+  const isMate = Boolean(options?.isCheckmate || san.includes('#'));
+  const isCheck = !isMate && Boolean(options?.isCheck || san.includes('+'));
+  const suffix = isMate ? ', checkmate!' : isCheck ? ', check!' : '';
+
+  if (clean === 'O-O') return `${side} castles kingside${suffix}`;
+  if (clean === 'O-O-O') return `${side} castles queenside${suffix}`;
+
+  let work = clean;
+  let promoPhrase = '';
+  const promoMatch = work.match(/=([QRBN])$/);
+  if (promoMatch) {
+    promoPhrase = `, promotes to ${PIECE_SPEECH_NAMES[promoMatch[1]] ?? promoMatch[1]}`;
+    work = work.slice(0, -2);
+  }
+
+  work = work.replace('x', ' takes ');
+
+  const first = work[0];
+  let body: string;
+  if (first && first >= 'A' && first <= 'Z' && PIECE_SPEECH_NAMES[first]) {
+    body = `${PIECE_SPEECH_NAMES[first]} ${work.slice(1).trim()}`;
+  } else {
+    body = `Pawn ${work.trim()}`;
+  }
+
+  return `${side}, ${body}${promoPhrase}${suffix}`;
+}
 
 interface WoodClackProfile {
   name: string;
@@ -71,8 +116,25 @@ class ChessSoundEngine {
 
   public setSettings(next: AudioSettings): void {
     this.settings = { ...next };
+    if (next.masterMuted || !next.voiceEnabled) {
+      this.stopSpeech();
+    }
     if (next.masterMuted && this.ctx && this.ctx.state === 'running') {
       this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  public unlock(): void {
+    if (typeof window === 'undefined') return;
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
     }
   }
 
@@ -99,6 +161,74 @@ class ChessSoundEngine {
   private getSoundEffectsGain(): number {
     const v = this.settings.soundEffectsVolume;
     return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.85;
+  }
+
+  private getVoiceGain(): number {
+    const v = this.settings.voiceVolume;
+    return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.92;
+  }
+
+  public speak(
+    text: string,
+    opts?: { priority?: 'interrupt' | 'polite'; rate?: number }
+  ): void {
+    const clean = text.trim();
+    if (!clean || !this.canPlay('voiceEnabled')) return;
+    const volume = Math.max(0, Math.min(1, this.getVoiceGain() * this.getMasterGain()));
+    if (volume <= 0.01) return;
+    const rate = opts?.rate ?? 1.04;
+
+    const nativeBridge = getAndroidNativeBridge();
+    if (nativeBridge?.speakText) {
+      try {
+        nativeBridge.speakText(clean, volume, rate);
+        return;
+      } catch {
+        // fallback to Web Speech API if native bridge rejects
+      }
+    }
+
+    if (typeof window === 'undefined') return;
+    const synth = (window as unknown as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+    const Utterance = (
+      window as unknown as { SpeechSynthesisUtterance?: typeof SpeechSynthesisUtterance }
+    ).SpeechSynthesisUtterance;
+    if (!synth || !Utterance) return;
+
+    try {
+      if (opts?.priority !== 'polite') {
+        synth.cancel();
+      }
+      const utter = new Utterance(clean);
+      utter.volume = volume;
+      utter.rate = rate;
+      utter.pitch = 1.0;
+      synth.speak(utter);
+    } catch {
+      // ignore speech synthesis restrictions
+    }
+  }
+
+  public stopSpeech(): void {
+    const nativeBridge = getAndroidNativeBridge();
+    if (nativeBridge?.stopSpeech) {
+      try {
+        nativeBridge.stopSpeech();
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof window === 'undefined') return;
+    const synth = (window as unknown as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+    try {
+      synth?.cancel();
+    } catch {
+      // ignore
+    }
+  }
+
+  public playVoiceTest(): void {
+    this.speak('ChessNova 3D voice audio ready. White plays pawn e4.');
   }
 
   private canPlay(category: SoundCategory): boolean {

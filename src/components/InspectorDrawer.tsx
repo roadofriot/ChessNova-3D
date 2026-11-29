@@ -24,6 +24,7 @@ import {
   Hash,
   Zap,
   Clock,
+  Mic,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -49,13 +50,14 @@ import { formatEvalScore } from '../engine/tacticsAnalyzer';
 import { soundEngine } from '../audio/soundEngine';
 import { computeMovePacingSummary, formatMoveDurationMs } from '../utils/moveTiming';
 import type { EntitlementState } from '../platform/entitlements';
+import type { LocalMatchSummary, LocalPlayerIdentity } from '../platform/localProfile';
 import { AdCampaignBanner } from './AdCampaignBanner';
 import { MonetizationPanel } from './MonetizationPanel';
-import { OnlineHubTab } from './OnlineHubTab';
+import { OnlineHubTab, type OnlineSubView } from './OnlineHubTab';
 import { AcademyTrainingTab, type AcademySubTab } from './AcademyTrainingTab';
 
 export type DrawerTab = 'online' | 'coach' | 'moves' | 'review' | 'academy' | 'settings';
-export type { AcademySubTab };
+export type { AcademySubTab, OnlineSubView };
 
 interface InspectorDrawerProps {
   open: boolean;
@@ -112,16 +114,25 @@ interface InspectorDrawerProps {
   onToggleShowCoordinates: () => void;
   animateMoves: boolean;
   onToggleAnimateMoves: () => void;
-  // Online Multiplayer, Auth & Rankings
+  // Online Multiplayer, Auth & Profile
   authUser: User | null;
   authLoading: boolean;
   isOnlineNetwork: boolean;
   playerProfile: PlayerProfile | null;
+  localIdentity: LocalPlayerIdentity;
+  localSummary: LocalMatchSummary;
   leaderboard: PlayerProfile[];
   openMatches: OnlineMatchDoc[];
   myOnlineMatches: OnlineMatchDoc[];
   activeOnlineMatch: OnlineMatchDoc | null;
+  onlineSubView: OnlineSubView;
+  onOnlineSubViewChange: (view: OnlineSubView) => void;
   onSignInGoogle: () => Promise<void>;
+  onSignInEmail: (email: string, password: string) => Promise<void>;
+  onSignUpEmail: (email: string, password: string, displayName: string) => Promise<void>;
+  onResendVerification: () => Promise<void>;
+  onRefreshVerification: () => Promise<boolean>;
+  onSendPasswordReset: (email: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onUpdateProfile: (displayName: string, bio: string) => Promise<void>;
   onCreateOnlineMatch: (opts: {
@@ -133,6 +144,7 @@ interface InspectorDrawerProps {
   onOpenExistingMatch: (match: OnlineMatchDoc) => void;
   onAbortWaitingMatch: (matchId: string) => Promise<void>;
   onReplayOnlineMatch: (match: OnlineMatchDoc) => void;
+  onStartOfflineSetup: () => void;
   matchMessages: MatchChatMessage[];
   onSendMatchMessage: (text: string) => Promise<void>;
   // Daily Puzzle & Opening Repertoire Practice
@@ -227,11 +239,20 @@ export function InspectorDrawer({
   authLoading,
   isOnlineNetwork,
   playerProfile,
+  localIdentity,
+  localSummary,
   leaderboard,
   openMatches,
   myOnlineMatches,
   activeOnlineMatch,
+  onlineSubView,
+  onOnlineSubViewChange,
   onSignInGoogle,
+  onSignInEmail,
+  onSignUpEmail,
+  onResendVerification,
+  onRefreshVerification,
+  onSendPasswordReset,
   onSignOut,
   onUpdateProfile,
   onCreateOnlineMatch,
@@ -239,6 +260,7 @@ export function InspectorDrawer({
   onOpenExistingMatch,
   onAbortWaitingMatch,
   onReplayOnlineMatch,
+  onStartOfflineSetup,
   matchMessages,
   onSendMatchMessage,
   academySubTab,
@@ -269,6 +291,11 @@ export function InspectorDrawer({
   const [copyError, setCopyError] = useState<string | null>(null);
   const [importText, setImportText] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
+
+  const movePacing = useMemo(
+    () => computeMovePacingSummary(sanHistory, moveTimesMs, startTurn),
+    [sanHistory, moveTimesMs, startTurn]
+  );
 
   if (!open) return null;
 
@@ -334,11 +361,6 @@ export function InspectorDrawer({
     });
   }
 
-  const movePacing = useMemo(
-    () => computeMovePacingSummary(sanHistory, moveTimesMs, startTurn),
-    [sanHistory, moveTimesMs, startTurn]
-  );
-
   return (
     <aside
       className="fixed top-0 right-0 bottom-0 z-40 w-full max-w-[400px] bg-[#101219] border-l border-white/10 shadow-2xl flex flex-col"
@@ -403,11 +425,20 @@ export function InspectorDrawer({
               authLoading={authLoading}
               isOnlineNetwork={isOnlineNetwork}
               playerProfile={playerProfile}
+              localIdentity={localIdentity}
+              localSummary={localSummary}
               leaderboard={leaderboard}
               openMatches={openMatches}
               myMatches={myOnlineMatches}
               activeOnlineMatch={activeOnlineMatch}
+              subView={onlineSubView}
+              onSubViewChange={onOnlineSubViewChange}
               onSignInGoogle={onSignInGoogle}
+              onSignInEmail={onSignInEmail}
+              onSignUpEmail={onSignUpEmail}
+              onResendVerification={onResendVerification}
+              onRefreshVerification={onRefreshVerification}
+              onSendPasswordReset={onSendPasswordReset}
               onSignOut={onSignOut}
               onUpdateProfile={onUpdateProfile}
               onCreateOnlineMatch={onCreateOnlineMatch}
@@ -415,6 +446,7 @@ export function InspectorDrawer({
               onOpenExistingMatch={onOpenExistingMatch}
               onAbortWaitingMatch={onAbortWaitingMatch}
               onReplayOnlineMatch={onReplayOnlineMatch}
+              onStartOfflineSetup={onStartOfflineSetup}
               matchMessages={matchMessages}
               onSendMatchMessage={onSendMatchMessage}
               puzzleSolvedDates={puzzleSolvedDates}
@@ -1432,6 +1464,116 @@ export function InspectorDrawer({
                   />
                 </button>
               </div>
+
+              {/* Voice Audio Announcer (Android TTS & Web Speech) */}
+              {(() => {
+                const voicePct = Math.round(
+                  Math.max(0, Math.min(1, audioSettings.voiceVolume ?? 0.92)) * 100
+                );
+                const voiceActive = Boolean(audioSettings.voiceEnabled);
+                const voiceTestDisabled =
+                  audioSettings.masterMuted || !voiceActive || voicePct === 0;
+                return (
+                  <div
+                    className={`p-3 rounded-lg bg-[#161923] border border-[#D4A359]/30 space-y-2 transition-opacity ${
+                      audioSettings.masterMuted ? 'opacity-45' : 'opacity-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Mic
+                          className={`w-4 h-4 shrink-0 ${
+                            voiceActive ? 'text-[#D4A359]' : 'text-[#7D7A72]'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-[#F4F1EA]">
+                              Voice Audio Announcer
+                            </span>
+                            <span className="text-[10px] font-mono-tabular text-[#D4A359]">
+                              {voiceActive ? 'ON' : 'OFF'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#9C9990] leading-snug">
+                            Speak chess moves, checks, checkmates &amp; coach advice aloud
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={voiceActive}
+                        aria-label="Toggle Voice Audio Announcer"
+                        onClick={() => {
+                          const next = { ...audioSettings, voiceEnabled: !voiceActive };
+                          onUpdateAudioSettings(next);
+                          if (next.voiceEnabled && !next.masterMuted) {
+                            soundEngine.playVoiceTest();
+                          }
+                        }}
+                        className={`relative w-10 h-5 rounded-full transition-colors cursor-pointer shrink-0 ${
+                          voiceActive ? 'bg-[#D4A359]' : 'bg-[#2A2E3B]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#101219] transition-transform ${
+                            voiceActive ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-[#9C9990]">Voice Volume</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-mono-tabular text-[#D4A359] w-9 text-right">
+                          {voicePct}%
+                        </span>
+                        <button
+                          type="button"
+                          disabled={voiceTestDisabled}
+                          onClick={() => soundEngine.playVoiceTest()}
+                          title="Test Voice Audio"
+                          aria-label="Test Voice Audio"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1E2230] hover:bg-[#2A3042] disabled:opacity-35 text-[11px] font-medium text-[#F4F1EA] border border-white/10 cursor-pointer"
+                        >
+                          <Play className="w-2.5 h-2.5 text-[#D4A359]" />
+                          <span>Test Voice</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="relative flex items-center h-5">
+                      <div className="w-full h-1.5 rounded-full bg-[#242836] overflow-hidden pointer-events-none">
+                        <div className="h-full bg-[#D4A359]" style={{ width: `${voicePct}%` }} />
+                      </div>
+                      <input
+                        id="slider-voiceVolume"
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={voicePct}
+                        onChange={(e) => {
+                          const nextVal = Number(e.target.value) / 100;
+                          onUpdateAudioSettings({
+                            ...audioSettings,
+                            voiceVolume: nextVal,
+                            voiceEnabled: nextVal > 0 ? true : audioSettings.voiceEnabled,
+                          });
+                        }}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                        aria-label="Voice Audio volume"
+                      />
+                      <span
+                        className="pointer-events-none absolute w-3.5 h-3.5 rounded-full bg-[#F4F1EA] border-2 border-[#D4A359] shadow"
+                        style={{ left: `calc(${voicePct}% - 7px)` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Master Volume Slider (preserved independently when Sound Enabled is toggled off) */}
               {(() => {

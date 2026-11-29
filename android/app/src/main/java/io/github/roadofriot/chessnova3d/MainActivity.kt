@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.util.Log
 import android.view.View
@@ -32,6 +33,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.util.Locale
 
 /**
  * Hosts the bundled ChessNova 3D Vite/Three.js application inside a hardware-accelerated
@@ -42,12 +44,16 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var lastBackPressMs = 0L
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         configureSystemBars()
+        initTextToSpeech()
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(OBSIDIAN_COLOR)
@@ -252,6 +258,23 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Could not save image", Toast.LENGTH_SHORT).show()
     }
 
+    private fun initTextToSpeech() {
+        try {
+            tts = TextToSpeech(applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    val res = tts?.setLanguage(Locale.US)
+                    ttsReady = res != TextToSpeech.LANG_MISSING_DATA &&
+                        res != TextToSpeech.LANG_NOT_SUPPORTED
+                } else {
+                    ttsReady = false
+                }
+            }
+        } catch (err: Exception) {
+            Log.w(TAG, "TextToSpeech init unavailable", err)
+            ttsReady = false
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         webView.saveState(outState)
@@ -268,6 +291,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        ttsReady = false
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        tts = null
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.destroy()
         super.onDestroy()
@@ -276,7 +306,36 @@ class MainActivity : AppCompatActivity() {
     private inner class ChessNovaNativeBridge {
         @JavascriptInterface
         fun getPlatformInfo(): String {
-            return """{"platform":"android","package":"${BuildConfig.APPLICATION_ID}","versionName":"${BuildConfig.VERSION_NAME}","versionCode":${BuildConfig.VERSION_CODE},"sdkInt":${Build.VERSION.SDK_INT},"adsBridgeReady":true,"billingBridgeReady":true}"""
+            return """{"platform":"android","package":"${BuildConfig.APPLICATION_ID}","versionName":"${BuildConfig.VERSION_NAME}","versionCode":${BuildConfig.VERSION_CODE},"sdkInt":${Build.VERSION.SDK_INT},"adsBridgeReady":true,"billingBridgeReady":true,"ttsReady":$ttsReady}"""
+        }
+
+        @JavascriptInterface
+        fun speakText(text: String, volume: Float, rate: Float) {
+            val clean = text.trim().take(240)
+            if (clean.isEmpty()) return
+            runOnUiThread {
+                val engine = tts ?: return@runOnUiThread
+                if (!ttsReady) return@runOnUiThread
+                try {
+                    engine.setSpeechRate(rate.coerceIn(0.65f, 1.6f))
+                    val params = Bundle().apply {
+                        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))
+                    }
+                    engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "chessnova-tts")
+                } catch (err: Exception) {
+                    Log.w(TAG, "Native TTS speak failed", err)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun stopSpeech() {
+            runOnUiThread {
+                try {
+                    tts?.stop()
+                } catch (_: Exception) {
+                }
+            }
         }
 
         @JavascriptInterface

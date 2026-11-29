@@ -123,6 +123,8 @@ interface AndroidNativeBridge {
   getPlatformInfo?: () => string;
   requestAdPlacement?: (placementId: string) => void;
   launchBillingFlow?: (skuId: string) => string;
+  speakText?: (text: string, volume: number, rate: number) => void;
+  stopSpeech?: () => void;
 }
 
 export function getAndroidNativeBridge(): AndroidNativeBridge | null {

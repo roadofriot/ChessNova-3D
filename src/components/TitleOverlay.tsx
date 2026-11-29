@@ -1,21 +1,47 @@
-import { Play, Swords, Puzzle, Compass, Globe, GraduationCap, Bot } from 'lucide-react';
+import {
+  Play,
+  Swords,
+  Puzzle,
+  Compass,
+  Globe,
+  GraduationCap,
+  Bot,
+  User,
+  Volume2,
+  VolumeX,
+  SlidersHorizontal,
+} from 'lucide-react';
 import type { GameMode } from '../types/chess';
 
 interface TitleOverlayProps {
   hasSavedGame: boolean;
+  playerName: string;
+  playerRating: number;
+  isSignedIn: boolean;
+  audioMuted: boolean;
   onStartPrimary: () => void;
   onResumeSaved: () => void;
   onQuickMode: (mode: GameMode) => void;
+  onOpenProfile: () => void;
+  onToggleAudio: () => void;
+  onOpenSettings: () => void;
 }
 
 export function TitleOverlay({
   hasSavedGame,
+  playerName,
+  playerRating,
+  isSignedIn,
+  audioMuted,
   onStartPrimary,
   onResumeSaved,
   onQuickMode,
+  onOpenProfile,
+  onToggleAudio,
+  onOpenSettings,
 }: TitleOverlayProps) {
   return (
-    <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-6 sm:p-10">
+    <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-8">
       {/* Subtle architectural vignette framing the live 3D board without blurring WebGL */}
       <div
         className="absolute inset-0 pointer-events-none"
@@ -25,13 +51,13 @@ export function TitleOverlay({
         }}
       />
 
-      {/* Top Left Bespoke Architectural SVG Title Lockup */}
-      <div className="relative z-10 max-w-xl pointer-events-auto">
-        <div className="flex items-center gap-4">
+      {/* Top Bar: Crown-Knight Title Lockup + Highlighted Profile & Audio Pills */}
+      <div className="relative z-10 flex flex-wrap items-start justify-between gap-3 pointer-events-auto">
+        <div className="flex items-center gap-3 sm:gap-4 max-w-xl">
           {/* Bespoke inline SVG Crown-Knight Architectural Crest */}
           <svg
             viewBox="0 0 64 64"
-            className="w-12 h-12 sm:w-14 sm:h-14 shrink-0"
+            className="w-11 h-11 sm:w-14 sm:h-14 shrink-0"
             aria-hidden="true"
           >
             <rect
@@ -68,13 +94,52 @@ export function TitleOverlay({
           </svg>
 
           <div>
-            <h1 className="font-display text-3xl sm:text-5xl font-semibold tracking-[0.08em] text-[#F4F1EA] leading-none">
+            <h1 className="font-display text-2xl sm:text-5xl font-semibold tracking-[0.08em] text-[#F4F1EA] leading-none">
               CHESSNOVA <span className="text-[#D4A359]">3D</span>
             </h1>
-            <p className="mt-1.5 text-xs sm:text-sm text-[#B8B4A9] tracking-wide">
-              Online Ranked Multiplayer · Opening Repertoire Trainer · Daily Puzzle Leaderboard
+            <p className="mt-1 text-[11px] sm:text-sm text-[#B8B4A9] tracking-wide">
+              Online Ranked · Voice Coach · Touch Clock · Daily Drills
             </p>
           </div>
+        </div>
+
+        {/* Highlighted Profile, Voice/Audio & Settings Quick Strip */}
+        <div className="flex items-center gap-1.5 bg-[#111319]/92 border border-[#D4A359]/30 rounded-xl p-1 shadow-xl">
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#D4A359]/18 hover:bg-[#D4A359]/30 border border-[#D4A359]/45 text-xs font-semibold text-[#F4F1EA] transition-colors cursor-pointer"
+          >
+            <User className="w-3.5 h-3.5 text-[#D4A359]" />
+            <span className="max-w-[96px] truncate">{playerName}</span>
+            <span className="font-mono-tabular text-[10px] text-[#D4A359]">
+              {isSignedIn ? `${playerRating}` : 'Sign In'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleAudio}
+            title={audioMuted ? 'Enable Sound & Voice Audio' : 'Mute Sound & Voice Audio'}
+            aria-label={audioMuted ? 'Enable audio' : 'Mute audio'}
+            className="p-2 rounded-lg bg-[#181B25] hover:bg-[#222736] border border-white/10 text-[#F4F1EA] cursor-pointer"
+          >
+            {audioMuted ? (
+              <VolumeX className="w-4 h-4 text-rose-400" />
+            ) : (
+              <Volume2 className="w-4 h-4 text-[#D4A359]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="Audio, Voice & Studio Settings"
+            aria-label="Open studio settings"
+            className="p-2 rounded-lg bg-[#181B25] hover:bg-[#222736] border border-white/10 text-[#C8C4BA] hover:text-[#F4F1EA] cursor-pointer"
+          >
+            <SlidersHorizontal className="w-4 h-4 text-[#D4A359]" />
+          </button>
         </div>
       </div>
 

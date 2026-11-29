@@ -363,6 +363,8 @@ export interface AudioSettings {
   uiClicks: boolean;
   moveSounds: boolean;
   gameEndFanfare: boolean;
+  voiceEnabled: boolean; // Spoken chess move, check, outcome, and coach announcements
+  voiceVolume: number; // 0..1 voice audio gain
   moveVolume: number; // 0..1
   captureVolume: number; // 0..1
   checkVolume: number; // 0..1
@@ -375,6 +377,8 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   uiClicks: true,
   moveSounds: true,
   gameEndFanfare: true,
+  voiceEnabled: true,
+  voiceVolume: 0.92,
   moveVolume: 0.8,
   captureVolume: 0.85,
   checkVolume: 0.85,
