@@ -12,6 +12,7 @@ import {
   getFirestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { getAndroidNativeBridge } from '../platform/entitlements';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -84,6 +85,12 @@ async function testConnection(): Promise<void> {
 void testConnection();
 
 export async function signInWithGoogle(): Promise<User> {
+  const nativeBridge = getAndroidNativeBridge();
+  if (nativeBridge) {
+    throw new Error(
+      'Google Sign-In in the Android APK requires configuring Google Credential Manager (VITE_GOOGLE_WEB_CLIENT_ID & SHA-1 in Firebase Console). Offline 3D chess, fast bots, puzzles, and openings work without signing in.'
+    );
+  }
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
 }
