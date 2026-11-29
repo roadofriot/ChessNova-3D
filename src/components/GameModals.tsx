@@ -48,9 +48,12 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
     normalizeDifficultyId(initialConfig.botBlackDifficulty ?? 'advanced')
   );
   const [sideChoice, setSideChoice] = useState<'w' | 'b' | 'random'>(initialConfig.playerColor);
-  const [timeControlId, setTimeControlId] = useState<string>(initialConfig.timeControlId);
+  const [timeControlId, setTimeControlId] = useState<string>(initialConfig.timeControlId || '5+0');
   const [touchClockMode, setTouchClockMode] = useState<boolean>(
-    Boolean(initialConfig.touchClockMode)
+    initialConfig.touchClockMode ?? true
+  );
+  const [autoPunchBotClock, setAutoPunchBotClock] = useState<boolean>(
+    initialConfig.autoPunchBotClock ?? true
   );
 
   const isTimed = timeControlId !== 'untimed';
@@ -70,7 +73,9 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
       timeControlId,
       botWhiteDifficulty,
       botBlackDifficulty,
-      touchClockMode: isTimed && (mode === 'ai' || mode === 'local') ? touchClockMode : false,
+      touchClockMode: isTimed && (mode === 'ai' || mode === 'local' || mode === 'bot') ? touchClockMode : false,
+      autoPunchBotClock,
+      botClockPolicyV2: true,
     });
   };
 
@@ -124,8 +129,11 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
                       setMode(opt.id);
                       if (opt.id === 'local' && timeControlId === 'untimed') {
                         setTimeControlId('5+0');
-                      } else if ((opt.id === 'bot' || opt.id === 'ai') && timeControlId === '10+0') {
-                        setTimeControlId('3+2');
+                      } else if ((opt.id === 'bot' || opt.id === 'ai') && (timeControlId === '10+0' || timeControlId === 'untimed')) {
+                        setTimeControlId('5+0');
+                      }
+                      if (opt.id === 'bot') {
+                        setAutoPunchBotClock(false);
                       }
                     }}
                     className={`px-3 py-2.5 rounded-lg text-left border transition-colors cursor-pointer ${
@@ -325,15 +333,15 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
                 </div>
               </div>
 
-              {/* Touch Chess Clock Option (for timed Human play) */}
-              {isTimed && (mode === 'ai' || mode === 'local') && (
-                <div className="p-3 rounded-lg bg-[#161923] border border-white/10 space-y-2">
+              {/* Touch Chess Clock Option (for timed Human, Bot & Multi-Bot play) */}
+              {isTimed && (mode === 'ai' || mode === 'local' || mode === 'bot') && (
+                <div className="p-3 rounded-lg bg-[#161923] border border-white/10 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-[#E6E2D8]">
                       Chess Clock Mode
                     </span>
                     <span className="text-[10px] text-[#D4A359]">
-                      {touchClockMode ? 'Manual Tap After Move' : 'Automatic Switch'}
+                      {touchClockMode ? 'Tap Clock After Move' : 'Automatic Switch'}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
@@ -359,12 +367,53 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
                       }`}
                     >
                       <Hand className="w-3.5 h-3.5" />
-                      <span>Touch Clock</span>
+                      <span>Touch Clock (Tap)</span>
                     </button>
                   </div>
+
+                  {touchClockMode && (mode === 'ai' || mode === 'bot') && (
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/8">
+                      <span className="text-[11px] text-[#B8B4A9]">
+                        {mode === 'bot' ? 'Multi-Bot Clock Handoff' : 'Bot Clock Handoff'}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setAutoPunchBotClock(false)}
+                          className={`px-2 py-1 rounded text-[10px] font-medium border cursor-pointer ${
+                            !autoPunchBotClock
+                              ? 'bg-[#D4A359]/20 border-[#D4A359] text-[#F4F1EA]'
+                              : 'bg-[#11141D] border-white/10 text-[#9C9990]'
+                          }`}
+                        >
+                          Manual Tap
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAutoPunchBotClock(true)}
+                          className={`px-2 py-1 rounded text-[10px] font-medium border cursor-pointer ${
+                            autoPunchBotClock
+                              ? 'bg-[#D4A359]/20 border-[#D4A359] text-[#F4F1EA]'
+                              : 'bg-[#11141D] border-white/10 text-[#9C9990]'
+                          }`}
+                        >
+                          Auto-Tap Bot
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <p className="text-[11px] text-[#9C9990]">
                     {touchClockMode
-                      ? 'After moving a piece, tap your chess clock (or press Space) to stop your timer, add increment, and start your opponent’s turn.'
+                      ? mode === 'ai'
+                        ? autoPunchBotClock
+                          ? 'Tap your clock button after moving; the bot responds fast and taps back instantaneously with zero delay.'
+                          : 'Tap your clock button after moving so the bot replies fast, then tap the Bot button to start your turn.'
+                        : mode === 'bot'
+                          ? autoPunchBotClock
+                            ? 'Bots play fast continuously and auto-tap their clocks instantaneously.'
+                            : 'Tap each Bot clock button after its fast move to advance the duel turn-by-turn.'
+                          : 'After moving a piece, tap your clock button (or press Space) to pass the turn to the other player.'
                       : 'Clocks switch automatically as soon as each move is placed on the board.'}
                   </p>
                 </div>

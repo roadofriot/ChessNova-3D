@@ -285,6 +285,10 @@ function quiescence(chess: Chess, alpha: number, beta: number, qDepth: number): 
   moves.sort((a, b) => scoreMoveOrder(b) - scoreMoveOrder(a));
 
   for (const m of moves) {
+    // Delta pruning: skip captures that cannot plausibly raise alpha
+    if (!m.promotion && m.captured && standPat + MVV_VAL[m.captured] + 180 < alpha) {
+      continue;
+    }
     chess.move(m);
     const score = -quiescence(chess, -beta, -alpha, qDepth - 1);
     chess.undo();
@@ -328,7 +332,7 @@ function negamax(
   }
 
   if (depth <= 0) {
-    return quiescence(chess, alpha, beta, 3);
+    return quiescence(chess, alpha, beta, 2);
   }
 
   const ttBestUci = cached?.bestMoveUci;
@@ -426,6 +430,32 @@ export function analyzePosition(
     };
   }
 
+  // Fast path: immediate checkmate-in-1 detection via SAN suffix
+  const mateMoves = legalMoves.filter((m) => m.san.endsWith('#'));
+  if (mateMoves.length > 0 && multiPv === 1) {
+    const m = mateMoves[0];
+    const score = MATE_SCORE - 1;
+    const bestLine: EngineLine = {
+      uci: moveToUci(m),
+      san: m.san,
+      from: m.from,
+      to: m.to,
+      promotion: m.promotion,
+      scoreCp: toWhiteCp(score, turn),
+      mateIn: toMateIn(score, turn),
+      pvSan: [m.san],
+    };
+    return {
+      fen,
+      depth: 1,
+      nodes: 1,
+      timeMs: 1,
+      bestMove: bestLine,
+      lines: [bestLine],
+      opponentThreat: null,
+    };
+  }
+
   nodesSearched = 0;
   searchAborted = false;
   searchDeadline = startTime + maxTimeMs;
@@ -441,8 +471,22 @@ export function analyzePosition(
     scoredMoves.sort((a, b) => b.score - a.score);
 
     for (const item of scoredMoves) {
+      if (item.move.san.endsWith('#')) {
+        roundScores.push({ move: item.move, score: MATE_SCORE - 1 });
+        continue;
+      }
       chess.move(item.move);
-      const score = -negamax(chess, depth - 1, -INF, INF, 1);
+      let score: number;
+      if (depth === 1) {
+        // Fast 1-ply scan for instant Beginner play and guaranteed complete root ordering
+        if (chess.isDraw() || chess.isStalemate()) {
+          score = 0;
+        } else {
+          score = -evaluateBoard(chess);
+        }
+      } else {
+        score = -negamax(chess, depth - 1, -INF, INF, 1);
+      }
       chess.undo();
       if (searchAborted) break;
       roundScores.push({ move: item.move, score });

@@ -8,8 +8,11 @@ import {
 } from '../src/engine/searchEngine';
 import {
   CORE_DIFFICULTY_IDS,
+  DEFAULT_GAME_CONFIG,
   DIFFICULTY_PROFILES,
+  TIME_CONTROLS,
   normalizeDifficultyId,
+  shouldAutoTapClock,
 } from '../src/types/chess';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -27,11 +30,18 @@ test('normalizeDifficultyId maps legacy and core tiers to Basic, Intermediate, A
   assert.equal(normalizeDifficultyId('unknown'), 'intermediate');
 });
 
-test('CORE_DIFFICULTY_IDS exposes Basic, Intermediate, and Advanced with fast budgets', () => {
+test('CORE_DIFFICULTY_IDS exposes Beginner, Intermediate, and Advanced with fast budgets and 1/2/5m time presets', () => {
   assert.deepEqual([...CORE_DIFFICULTY_IDS], ['basic', 'intermediate', 'advanced']);
+  assert.equal(DIFFICULTY_PROFILES.basic.label, 'Beginner');
+  assert.equal(DIFFICULTY_PROFILES.intermediate.label, 'Intermediate');
+  assert.equal(DIFFICULTY_PROFILES.advanced.label, 'Advanced');
   for (const id of CORE_DIFFICULTY_IDS) {
-    assert.ok(DIFFICULTY_PROFILES[id].maxTimeMs <= 400, `${id} budget should be fast`);
+    assert.ok(DIFFICULTY_PROFILES[id].maxTimeMs <= 250, `${id} budget should be fast`);
   }
+  const tcIds = TIME_CONTROLS.map((t) => t.id);
+  assert.equal(tcIds.includes('1+0'), true);
+  assert.equal(tcIds.includes('2+0'), true);
+  assert.equal(tcIds.includes('5+0'), true);
 });
 
 test('chooseDifficultyMove returns legal moves rapidly across all core bot tiers', () => {
@@ -69,4 +79,30 @@ test('analyzePosition and reviewGameHistory evaluate games cleanly', () => {
   assert.equal(report.moves.length, 4);
   assert.ok(report.whiteAccuracy > 0 && report.whiteAccuracy <= 100);
   assert.ok(report.blackAccuracy > 0 && report.blackAccuracy <= 100);
+});
+
+test('shouldAutoTapClock ensures bots auto-tap immediately by default while humans get Tap button', () => {
+  assert.equal(DEFAULT_GAME_CONFIG.timeControlId, '5+0');
+  assert.equal(DEFAULT_GAME_CONFIG.touchClockMode, true);
+  assert.equal(DEFAULT_GAME_CONFIG.autoPunchBotClock, true);
+
+  // Human vs Bot: human must tap manually, bot taps immediately with zero delay
+  assert.equal(shouldAutoTapClock(DEFAULT_GAME_CONFIG, 'w'), false);
+  assert.equal(shouldAutoTapClock(DEFAULT_GAME_CONFIG, 'b'), true);
+
+  // Playing as Black vs White Bot: black human taps manually, white bot auto-taps
+  assert.equal(shouldAutoTapClock({ ...DEFAULT_GAME_CONFIG, playerColor: 'b' }, 'b'), false);
+  assert.equal(shouldAutoTapClock({ ...DEFAULT_GAME_CONFIG, playerColor: 'b' }, 'w'), true);
+
+  // Multi-Bot: both sides auto-tap by default unless explicitly set to manual
+  assert.equal(shouldAutoTapClock({ ...DEFAULT_GAME_CONFIG, mode: 'bot' }, 'w'), true);
+  assert.equal(shouldAutoTapClock({ ...DEFAULT_GAME_CONFIG, mode: 'bot' }, 'b'), true);
+  assert.equal(
+    shouldAutoTapClock({ ...DEFAULT_GAME_CONFIG, mode: 'bot', autoPunchBotClock: false }, 'w'),
+    false
+  );
+
+  // Local 2P: both human players tap manually
+  assert.equal(shouldAutoTapClock({ ...DEFAULT_GAME_CONFIG, mode: 'local' }, 'w'), false);
+  assert.equal(shouldAutoTapClock({ ...DEFAULT_GAME_CONFIG, mode: 'local' }, 'b'), false);
 });

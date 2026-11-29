@@ -40,9 +40,11 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BOARD_THEMES,
   DEFAULT_AUDIO_SETTINGS,
+  DEFAULT_GAME_CONFIG,
   DIFFICULTY_PROFILES,
   TIME_CONTROLS,
   normalizeDifficultyId,
+  shouldAutoTapClock,
   type AudioSettings,
   type BoardThemeId,
   type CameraPreset,
@@ -298,8 +300,18 @@ function loadSavedActiveGame(): PersistedActiveGame | null {
             botBlackDifficulty: parsed.config.botBlackDifficulty
               ? normalizeDifficultyId(parsed.config.botBlackDifficulty)
               : undefined,
+            touchClockMode:
+              typeof parsed.config.touchClockMode === 'boolean'
+                ? parsed.config.touchClockMode
+                : true,
+            autoPunchBotClock: parsed.config.botClockPolicyV2
+              ? typeof parsed.config.autoPunchBotClock === 'boolean'
+                ? parsed.config.autoPunchBotClock
+                : true
+              : true,
+            botClockPolicyV2: true,
           },
-          clocks: parsed.clocks ?? { w: 180, b: 180 },
+          clocks: parsed.clocks ?? { w: 300, b: 300 },
           theme: normalizeTheme(parsed.theme),
           viewDim: normalizeViewDim(parsed.viewDim),
           showCoordinates:
@@ -450,15 +462,7 @@ export default function App() {
 
   // Core Game State (hydrated from active session if browser reloaded mid-game)
   const [config, setConfig] = useState<GameConfig>(
-    () =>
-      savedActiveSnapshot?.config ?? {
-        mode: 'ai',
-        difficulty: 'intermediate',
-        playerColor: 'w',
-        timeControlId: '3+2',
-        botWhiteDifficulty: 'intermediate',
-        botBlackDifficulty: 'advanced',
-      }
+    () => savedActiveSnapshot?.config ?? { ...DEFAULT_GAME_CONFIG }
   );
   const [startFen, setStartFen] = useState<string>(
     () => savedActiveSnapshot?.startFen ?? START_FEN
@@ -482,8 +486,10 @@ export default function App() {
 
   // Clocks & Touch-to-Pass Chess Clock state
   const [clocks, setClocks] = useState<{ w: number; b: number }>(
-    () => savedActiveSnapshot?.clocks ?? { w: 180, b: 180 }
+    () => savedActiveSnapshot?.clocks ?? { w: 300, b: 300 }
   );
+  const clocksRef = useRef<{ w: number; b: number }>(clocks);
+  clocksRef.current = clocks;
   const [awaitingClockPunch, setAwaitingClockPunch] = useState<Color | null>(null);
 
   // Engine Analysis, Progressive Hints & Coach
@@ -1284,6 +1290,9 @@ export default function App() {
     [config, startFen, moveTimesMs]
   );
 
+  const clockWholeW = Math.floor(clocks.w);
+  const clockWholeB = Math.floor(clocks.b);
+
   // Auto-save ongoing offline match + visual environment (View Dimension, Board Theme & Coordinates)
   useEffect(() => {
     if (
@@ -1307,7 +1316,7 @@ export default function App() {
       sanHistory,
       moveTimesMs,
       config,
-      clocks,
+      clocks: clocksRef.current,
       theme,
       viewDim,
       showCoordinates,
@@ -1317,7 +1326,19 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [phase, config, startFen, sanHistory, moveTimesMs, clocks, theme, viewDim, showCoordinates, gameOver]);
+  }, [
+    phase,
+    config,
+    startFen,
+    sanHistory,
+    moveTimesMs,
+    clockWholeW,
+    clockWholeB,
+    theme,
+    viewDim,
+    showCoordinates,
+    gameOver,
+  ]);
 
   // Check game termination rules via chess.js
   const evaluateGameEnd = useCallback(
@@ -1389,8 +1410,8 @@ export default function App() {
           from,
           to,
           promotion,
-          whiteClockSec: clocks.w,
-          blackClockSec: clocks.b,
+          whiteClockSec: clocksRef.current.w,
+          blackClockSec: clocksRef.current.b,
         })
           .then((ok) => {
             if (!ok) soundEngine.playIllegal();
@@ -1446,12 +1467,22 @@ export default function App() {
       const isTouchClockMatch =
         Boolean(config.touchClockMode) &&
         activeTimeControl.initialSeconds > 0 &&
-        (config.mode === 'local' ||
-          (config.mode === 'ai' && applied.color === config.playerColor));
+        (config.mode === 'local' || config.mode === 'ai' || config.mode === 'bot');
 
       if (isTouchClockMatch && !nextChess.isGameOver()) {
-        // Hold increment & keep mover's clock ticking until they physically tap their clock
-        setAwaitingClockPunch(applied.color);
+        if (shouldAutoTapClock(config, applied.color)) {
+          soundEngine.playClockPunch();
+          setAwaitingClockPunch(null);
+          if (activeTimeControl.incrementSeconds > 0) {
+            setClocks((prev) => ({
+              ...prev,
+              [applied!.color]: prev[applied!.color] + activeTimeControl.incrementSeconds,
+            }));
+          }
+        } else {
+          // Hold increment & show pulsing Tap button until mover's clock is punched
+          setAwaitingClockPunch(applied.color);
+        }
       } else {
         setAwaitingClockPunch(null);
         if (activeTimeControl.initialSeconds > 0 && activeTimeControl.incrementSeconds > 0) {
@@ -1686,10 +1717,9 @@ export default function App() {
       config.mode,
       config.playerColor,
       config.touchClockMode,
+      config.autoPunchBotClock,
       activeOnlineMatch,
       onlineMovePending,
-      clocks.w,
-      clocks.b,
       startFen,
       sanHistory,
       activeTimeControl,
@@ -1709,6 +1739,9 @@ export default function App() {
       evaluateGameEnd,
     ]
   );
+
+  const commitMoveRef = useRef(commitMove);
+  commitMoveRef.current = commitMove;
 
   // Touch Chess Clock punch handler: stops mover's clock, applies Fischer increment, starts opponent's turn
   const handlePunchClock = useCallback(
@@ -1957,12 +1990,14 @@ export default function App() {
   ]);
 
   // Trigger AI Web Worker response for Single Player (vs AI) and Bot vs Bot duels
+  const displayedTurn = displayedChess.turn();
   useEffect(() => {
     const isAiReplyTurn =
       config.mode === 'ai' &&
-      displayedChess.turn() !== config.playerColor &&
+      displayedTurn !== config.playerColor &&
       awaitingClockPunch === null;
-    const isBotDuelTurn = config.mode === 'bot' && !botPaused;
+    const isBotDuelTurn =
+      config.mode === 'bot' && !botPaused && awaitingClockPunch === null;
 
     if (
       phase !== 'playing' ||
@@ -1970,18 +2005,20 @@ export default function App() {
       isViewingHistory ||
       (!isAiReplyTurn && !isBotDuelTurn)
     ) {
+      setAiThinking(false);
       return;
     }
 
     const activeDifficulty =
       config.mode === 'bot'
-        ? displayedChess.turn() === 'w'
+        ? displayedTurn === 'w'
           ? normalizeDifficultyId(config.botWhiteDifficulty ?? 'intermediate')
           : normalizeDifficultyId(config.botBlackDifficulty ?? 'advanced')
         : normalizeDifficultyId(config.difficulty);
-    const minPacingMs = config.mode === 'bot' ? 180 : 140;
+    const minPacingMs = config.mode === 'bot' ? 120 : 0;
 
     const token = ++aiTurnTokenRef.current;
+    let replyTimer: number | null = null;
     setAiThinking(true);
     const startTs = performance.now();
 
@@ -1990,18 +2027,35 @@ export default function App() {
       .then((res) => {
         if (token !== aiTurnTokenRef.current) return;
         const elapsed = performance.now() - startTs;
-        const delay = Math.max(0, minPacingMs - elapsed);
-        window.setTimeout(() => {
+        const delay = minPacingMs > 0 ? Math.max(0, minPacingMs - elapsed) : 0;
+        const applyBotMove = () => {
           if (token !== aiTurnTokenRef.current) return;
           setAiThinking(false);
           if (res.bestMove) {
-            commitMove(res.bestMove.from, res.bestMove.to, res.bestMove.promotion);
+            commitMoveRef.current(
+              res.bestMove.from,
+              res.bestMove.to,
+              res.bestMove.promotion
+            );
           }
-        }, delay);
+        };
+        if (delay <= 0) {
+          applyBotMove();
+        } else {
+          replyTimer = window.setTimeout(applyBotMove, delay);
+        }
       })
       .catch(() => {
         if (token === aiTurnTokenRef.current) setAiThinking(false);
       });
+
+    return () => {
+      aiTurnTokenRef.current++;
+      if (replyTimer !== null) {
+        window.clearTimeout(replyTimer);
+        replyTimer = null;
+      }
+    };
   }, [
     phase,
     config.mode,
@@ -2013,9 +2067,8 @@ export default function App() {
     botPaused,
     gameOver,
     isViewingHistory,
-    displayedChess,
+    displayedTurn,
     displayedFen,
-    commitMove,
   ]);
 
   // Background position evaluation for eval bar, Multi-PV, hints, and Coach (disabled during live ranked online play & official timed Daily Puzzle runs)
@@ -3009,7 +3062,7 @@ export default function App() {
       activeTimeControl.initialSeconds > 0);
   const showTouchClockDock =
     Boolean(config.touchClockMode) &&
-    (config.mode === 'local' || config.mode === 'ai') &&
+    (config.mode === 'local' || config.mode === 'ai' || config.mode === 'bot') &&
     activeTimeControl.initialSeconds > 0 &&
     !gameOver;
   const incomingOnlineDrawOffer =
@@ -3633,57 +3686,98 @@ export default function App() {
 
             {/* Touch Chess Clock Dock (Tactile OTB Timer Clock to touch after moving) */}
             {showTouchClockDock && (
-              <div className="pointer-events-auto flex items-center gap-1.5 bg-[#101219]/92 border border-white/12 rounded-xl p-1 shadow-xl">
-                {(['w', 'b'] as const).map((side) => {
-                  const needsPunch = awaitingClockPunch === side;
-                  const isTicking = activeClockSide === side && sanHistory.length > 0;
-                  const label =
-                    config.mode === 'ai'
-                      ? side === config.playerColor
-                        ? 'You'
-                        : 'Bot'
-                      : side === 'w'
-                        ? 'White'
-                        : 'Black';
-                  return (
+              <div className="pointer-events-auto flex flex-col items-center gap-1">
+                <div className="flex items-center gap-1.5 bg-[#101219]/92 border border-white/12 rounded-xl p-1 shadow-xl">
+                  {(['w', 'b'] as const).map((side) => {
+                    const needsPunch = awaitingClockPunch === side;
+                    const isTicking = activeClockSide === side && sanHistory.length > 0;
+                    const label =
+                      config.mode === 'ai'
+                        ? side === config.playerColor
+                          ? 'You'
+                          : 'Bot'
+                        : config.mode === 'bot'
+                          ? side === 'w'
+                            ? 'Bot W'
+                            : 'Bot B'
+                          : side === 'w'
+                            ? 'White'
+                            : 'Black';
+                    return (
+                      <button
+                        key={`touch-clock-${side}`}
+                        type="button"
+                        disabled={!needsPunch}
+                        onClick={() => handlePunchClock(side)}
+                        title={
+                          needsPunch
+                            ? `Tap to stop ${label}'s clock & pass turn (Space)`
+                            : `${label} clock`
+                        }
+                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border transition-all ${
+                          needsPunch
+                            ? 'bg-[#D4A359] border-[#F2C97D] text-[#111216] font-bold cursor-pointer animate-pulse shadow-md'
+                            : isTicking
+                              ? 'bg-[#1B2030] border-[#D4A359]/45 text-[#F4F1EA]'
+                              : 'bg-[#141722] border-white/8 text-[#9C9990] opacity-80'
+                        }`}
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-[2px] border shrink-0 ${
+                            side === 'w'
+                              ? 'bg-[#F4EFE3] border-black/30'
+                              : 'bg-[#1F222B] border-[#D4A359]/80'
+                          }`}
+                        />
+                        <span className="text-[11px] font-medium">{label}</span>
+                        <span className="font-mono-tabular text-xs font-bold">
+                          {formatClock(clocks[side])}
+                        </span>
+                        {needsPunch && (
+                          <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider font-bold bg-[#111216]/15 px-1.5 py-0.5 rounded">
+                            <Hand className="w-3 h-3" />
+                            Tap
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+
+                  {(config.mode === 'ai' || config.mode === 'bot') && (
                     <button
-                      key={`touch-clock-${side}`}
                       type="button"
-                      disabled={!needsPunch}
-                      onClick={() => handlePunchClock(side)}
+                      onClick={() => {
+                        soundEngine.playUiClick();
+                        const currentAuto = config.autoPunchBotClock !== false;
+                        const nextAuto = !currentAuto;
+                        setConfig((prev) => ({
+                          ...prev,
+                          autoPunchBotClock: nextAuto,
+                          botClockPolicyV2: true,
+                        }));
+                        if (
+                          nextAuto &&
+                          awaitingClockPunch !== null &&
+                          (config.mode === 'bot' || awaitingClockPunch !== config.playerColor)
+                        ) {
+                          handlePunchClock(awaitingClockPunch);
+                        }
+                      }}
                       title={
-                        needsPunch
-                          ? `Tap to stop ${label}'s clock & start opponent's turn (Space)`
-                          : `${label} clock`
+                        config.autoPunchBotClock !== false
+                          ? 'Bot auto-taps its clock immediately (tap to switch to manual tap)'
+                          : 'Manual Bot tap active (tap to enable instant auto-tap)'
                       }
-                      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border transition-all ${
-                        needsPunch
-                          ? 'bg-[#D4A359] border-[#F2C97D] text-[#111216] font-bold cursor-pointer animate-pulse shadow-md'
-                          : isTicking
-                            ? 'bg-[#1B2030] border-[#D4A359]/45 text-[#F4F1EA]'
-                            : 'bg-[#141722] border-white/8 text-[#9C9990] opacity-80'
+                      className={`px-2 py-2 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                        config.autoPunchBotClock !== false
+                          ? 'bg-[#D4A359]/20 border-[#D4A359] text-[#E8C884]'
+                          : 'bg-[#141722] border-white/10 text-[#9C9990] hover:text-[#F4F1EA]'
                       }`}
                     >
-                      <span
-                        className={`w-2 h-2 rounded-[2px] border shrink-0 ${
-                          side === 'w'
-                            ? 'bg-[#F4EFE3] border-black/30'
-                            : 'bg-[#1F222B] border-[#D4A359]/80'
-                        }`}
-                      />
-                      <span className="text-[11px] font-medium">{label}</span>
-                      <span className="font-mono-tabular text-xs font-bold">
-                        {formatClock(clocks[side])}
-                      </span>
-                      {needsPunch && (
-                        <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider font-bold bg-[#111216]/15 px-1.5 py-0.5 rounded">
-                          <Hand className="w-3 h-3" />
-                          Tap
-                        </span>
-                      )}
+                      {config.autoPunchBotClock !== false ? 'Bot Auto-Tap' : 'Bot Manual'}
                     </button>
-                  );
-                })}
+                  )}
+                </div>
               </div>
             )}
 

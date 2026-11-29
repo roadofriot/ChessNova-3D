@@ -31,20 +31,20 @@ export interface DifficultyProfile {
 export const DIFFICULTY_PROFILES: Record<DifficultyId, DifficultyProfile> = {
   basic: {
     id: 'basic',
-    label: 'Basic',
+    label: 'Beginner',
     elo: 850,
     depth: 1,
-    maxTimeMs: 75,
+    maxTimeMs: 45,
     noiseCp: 160,
     blunderChance: 0.22,
-    description: 'Fast, approachable play with relaxed tactical vision for casual matches.',
+    description: 'Fast, approachable play with relaxed tactical vision for beginners.',
   },
   intermediate: {
     id: 'intermediate',
     label: 'Intermediate',
     elo: 1350,
     depth: 2,
-    maxTimeMs: 160,
+    maxTimeMs: 110,
     noiseCp: 35,
     blunderChance: 0.03,
     description: 'Snappy club-level calculation balancing positional play and two-move tactics.',
@@ -54,7 +54,7 @@ export const DIFFICULTY_PROFILES: Record<DifficultyId, DifficultyProfile> = {
     label: 'Advanced',
     elo: 1850,
     depth: 3,
-    maxTimeMs: 320,
+    maxTimeMs: 220,
     noiseCp: 0,
     blunderChance: 0,
     description: 'Fast, sharp tactical calculation with quiescence search and full discipline.',
@@ -62,20 +62,20 @@ export const DIFFICULTY_PROFILES: Record<DifficultyId, DifficultyProfile> = {
   // Legacy difficulty keys retained for saved-session compatibility
   beginner: {
     id: 'beginner',
-    label: 'Basic',
+    label: 'Beginner',
     elo: 850,
     depth: 1,
-    maxTimeMs: 75,
+    maxTimeMs: 45,
     noiseCp: 180,
     blunderChance: 0.26,
     description: 'Fast, relaxed play with occasional tactical oversights.',
   },
   easy: {
     id: 'easy',
-    label: 'Basic',
+    label: 'Beginner',
     elo: 1000,
     depth: 2,
-    maxTimeMs: 110,
+    maxTimeMs: 80,
     noiseCp: 100,
     blunderChance: 0.12,
     description: 'Develops pieces cleanly and punishes obvious blunders.',
@@ -85,7 +85,7 @@ export const DIFFICULTY_PROFILES: Record<DifficultyId, DifficultyProfile> = {
     label: 'Advanced',
     elo: 1950,
     depth: 3,
-    maxTimeMs: 340,
+    maxTimeMs: 240,
     noiseCp: 0,
     blunderChance: 0,
     description: 'Fast iterative calculation and disciplined endgame play.',
@@ -95,7 +95,7 @@ export const DIFFICULTY_PROFILES: Record<DifficultyId, DifficultyProfile> = {
     label: 'Advanced',
     elo: 2100,
     depth: 3,
-    maxTimeMs: 420,
+    maxTimeMs: 260,
     noiseCp: 0,
     blunderChance: 0,
     description: 'Maximum fast offline engine strength with quiescence search.',
@@ -118,12 +118,13 @@ export interface TimeControl {
 
 export const TIME_CONTROLS: TimeControl[] = [
   { id: 'untimed', label: 'Untimed', category: 'Untimed', initialSeconds: 0, incrementSeconds: 0 },
-  { id: '1+0', label: '1 + 0', category: 'Bullet', initialSeconds: 60, incrementSeconds: 0 },
+  { id: '1+0', label: '1 min', category: 'Bullet', initialSeconds: 60, incrementSeconds: 0 },
+  { id: '2+0', label: '2 min', category: 'Bullet', initialSeconds: 120, incrementSeconds: 0 },
   { id: '3+2', label: '3 + 2', category: 'Blitz', initialSeconds: 180, incrementSeconds: 2 },
-  { id: '5+0', label: '5 + 0', category: 'Blitz', initialSeconds: 300, incrementSeconds: 0 },
-  { id: '10+0', label: '10 + 0', category: 'Rapid', initialSeconds: 600, incrementSeconds: 0 },
+  { id: '5+0', label: '5 min', category: 'Blitz', initialSeconds: 300, incrementSeconds: 0 },
+  { id: '10+0', label: '10 min', category: 'Rapid', initialSeconds: 600, incrementSeconds: 0 },
   { id: '15+10', label: '15 + 10', category: 'Rapid', initialSeconds: 900, incrementSeconds: 10 },
-  { id: '30+0', label: '30 + 0', category: 'Classical', initialSeconds: 1800, incrementSeconds: 0 },
+  { id: '30+0', label: '30 min', category: 'Classical', initialSeconds: 1800, incrementSeconds: 0 },
 ];
 
 export type BoardThemeId = 'walnut' | 'marble' | 'obsidian' | 'crystal';
@@ -317,6 +318,36 @@ export interface GameConfig {
   botWhiteDifficulty?: DifficultyId;
   botBlackDifficulty?: DifficultyId;
   touchClockMode?: boolean;
+  autoPunchBotClock?: boolean;
+  botClockPolicyV2?: boolean;
+}
+
+export const DEFAULT_GAME_CONFIG: GameConfig = {
+  mode: 'ai',
+  difficulty: 'intermediate',
+  playerColor: 'w',
+  timeControlId: '5+0',
+  botWhiteDifficulty: 'intermediate',
+  botBlackDifficulty: 'advanced',
+  touchClockMode: true,
+  autoPunchBotClock: true,
+  botClockPolicyV2: true,
+};
+
+/**
+ * Determines whether the just-completed mover's Touch Clock should punch
+ * automatically with zero delay (defaulting to true for bot moves so bots
+ * never pause or burn clock waiting for a manual tap).
+ */
+export function shouldAutoTapClock(
+  config: Pick<GameConfig, 'mode' | 'playerColor' | 'autoPunchBotClock'>,
+  moverColor: Color
+): boolean {
+  const isBotMove =
+    config.mode === 'bot' ||
+    (config.mode === 'ai' && moverColor !== config.playerColor);
+  if (!isBotMove) return false;
+  return config.autoPunchBotClock !== false;
 }
 
 export interface GameOverState {
