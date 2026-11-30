@@ -21,13 +21,32 @@ function configureColorTexture(
   return tex;
 }
 
+function drawTileInlayBorder(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  borderHex: string
+): void {
+  // Subtle recessed dark hairline around each square tile + fine inner bevel for crisp grid definition
+  ctx.save();
+  ctx.strokeStyle = borderHex;
+  ctx.globalAlpha = 0.42;
+  ctx.lineWidth = 10;
+  ctx.strokeRect(5, 5, size - 10, size - 10);
+
+  ctx.globalAlpha = 0.14;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(16, 16, size - 32, size - 32);
+  ctx.restore();
+}
+
 export function createWoodTexture(
   baseHex: string,
   grainHex: string,
   highlightHex: string,
   anisotropy: number,
   seed = 1,
-  subtle = false
+  subtle = false,
+  tileBorderHex?: string
 ): THREE.CanvasTexture {
   const size = 512;
   const canvas = document.createElement('canvas');
@@ -71,6 +90,9 @@ export function createWoodTexture(
   }
 
   ctx.globalAlpha = 1;
+  if (tileBorderHex) {
+    drawTileInlayBorder(ctx, size, tileBorderHex);
+  }
   return configureColorTexture(canvas, anisotropy);
 }
 
@@ -80,7 +102,8 @@ export function createMarbleTexture(
   softCloudHex: string,
   anisotropy: number,
   seed = 3,
-  subtle = false
+  subtle = false,
+  tileBorderHex?: string
 ): THREE.CanvasTexture {
   const size = 512;
   const canvas = document.createElement('canvas');
@@ -123,6 +146,9 @@ export function createMarbleTexture(
   }
 
   ctx.globalAlpha = 1;
+  if (tileBorderHex) {
+    drawTileInlayBorder(ctx, size, tileBorderHex);
+  }
   return configureColorTexture(canvas, anisotropy);
 }
 
@@ -130,7 +156,8 @@ export function createBrushedMetalTexture(
   baseHex: string,
   streakHex: string,
   anisotropy: number,
-  subtle = false
+  subtle = false,
+  tileBorderHex?: string
 ): THREE.CanvasTexture {
   const size = 512;
   const canvas = document.createElement('canvas');
@@ -151,6 +178,9 @@ export function createBrushedMetalTexture(
   }
 
   ctx.globalAlpha = 1;
+  if (tileBorderHex) {
+    drawTileInlayBorder(ctx, size, tileBorderHex);
+  }
   return configureColorTexture(canvas, anisotropy);
 }
 

@@ -49,11 +49,7 @@ export function AdCampaignBanner({
 
   const handleAction = () => {
     recordCampaignClick(campaign, decision.provider);
-    if (campaign.actionType === 'external-url' && campaign.targetUrl) {
-      window.open(campaign.targetUrl, '_blank', 'noopener');
-    } else {
-      onUpgradeClick();
-    }
+    onUpgradeClick();
   };
 
   return (

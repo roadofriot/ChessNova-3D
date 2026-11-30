@@ -25,6 +25,7 @@ import {
   Zap,
   Clock,
   Mic,
+  Maximize2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -114,6 +115,8 @@ interface InspectorDrawerProps {
   onToggleShowCoordinates: () => void;
   animateMoves: boolean;
   onToggleAnimateMoves: () => void;
+  boardScale: number;
+  onChangeBoardScale: (scale: number) => void;
   // Online Multiplayer, Auth & Profile
   authUser: User | null;
   authLoading: boolean;
@@ -141,6 +144,7 @@ interface InspectorDrawerProps {
     isPublic: boolean;
   }) => Promise<void>;
   onJoinOnlineMatch: (codeOrId: string) => Promise<string | null>;
+  onQuickMatch: (timeControlId: string) => Promise<{ action: 'joined' | 'created'; match?: OnlineMatchDoc; error?: string }>;
   onOpenExistingMatch: (match: OnlineMatchDoc) => void;
   onAbortWaitingMatch: (matchId: string) => Promise<void>;
   onReplayOnlineMatch: (match: OnlineMatchDoc) => void;
@@ -235,6 +239,8 @@ export function InspectorDrawer({
   onToggleShowCoordinates,
   animateMoves,
   onToggleAnimateMoves,
+  boardScale,
+  onChangeBoardScale,
   authUser,
   authLoading,
   isOnlineNetwork,
@@ -257,6 +263,7 @@ export function InspectorDrawer({
   onUpdateProfile,
   onCreateOnlineMatch,
   onJoinOnlineMatch,
+  onQuickMatch,
   onOpenExistingMatch,
   onAbortWaitingMatch,
   onReplayOnlineMatch,
@@ -443,6 +450,7 @@ export function InspectorDrawer({
               onUpdateProfile={onUpdateProfile}
               onCreateOnlineMatch={onCreateOnlineMatch}
               onJoinOnlineMatch={onJoinOnlineMatch}
+              onQuickMatch={onQuickMatch}
               onOpenExistingMatch={onOpenExistingMatch}
               onAbortWaitingMatch={onAbortWaitingMatch}
               onReplayOnlineMatch={onReplayOnlineMatch}
@@ -1968,6 +1976,57 @@ export function InspectorDrawer({
                     }`}
                   />
                 </button>
+              </div>
+
+              {/* Mobile & Portrait Board Size Control */}
+              <div className="p-3 rounded-lg bg-[#141720] border border-white/8 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Maximize2 className="w-4 h-4 text-[#D4A359] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[#F4F1EA]">
+                        Board Size (Mobile &amp; Portrait)
+                      </div>
+                      <div className="text-[11px] text-[#9C9990] leading-snug">
+                        Shrink board on vertical screens for comfortable one-hand play
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-mono-tabular font-semibold text-[#D4A359] shrink-0">
+                    {Math.round(boardScale * 100)}%
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="range"
+                    min={65}
+                    max={100}
+                    step={5}
+                    value={Math.round(boardScale * 100)}
+                    onChange={(e) => onChangeBoardScale(Number(e.target.value) / 100)}
+                    aria-label="Board Size percentage"
+                    className="flex-1 accent-[#D4A359] cursor-pointer"
+                  />
+                  <div className="flex items-center gap-1 shrink-0">
+                    {[0.75, 0.85, 1.0].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playUiClick();
+                          onChangeBoardScale(preset);
+                        }}
+                        className={`px-2 py-1 rounded text-[10px] font-mono-tabular border cursor-pointer ${
+                          Math.abs(boardScale - preset) < 0.03
+                            ? 'bg-[#D4A359]/22 border-[#D4A359] text-[#F4F1EA]'
+                            : 'bg-[#101219] border-white/10 text-[#9C9990] hover:text-[#F4F1EA]'
+                        }`}
+                      >
+                        {Math.round(preset * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">

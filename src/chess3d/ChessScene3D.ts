@@ -44,6 +44,7 @@ export interface BoardVisualState {
   threatOverlay: ThreatOverlay | null;
   showThreatMap: boolean;
   reviewMode?: boolean;
+  reviewMoveTone?: 'default' | 'brilliant' | 'best' | 'mistake' | 'blunder';
   lastMoveAnimation?: {
     from: Square;
     to: Square;
@@ -146,6 +147,9 @@ export class ChessScene3D {
   private cameraLocked = false;
   private showCoordinates = true;
   private animateMoves = true;
+  private currentPreset: CameraPreset = 'white';
+  private boardScale = 0.9;
+  private lastAspectPortrait: boolean | null = null;
   private disposed = false;
 
   private frameId = 0;
@@ -224,15 +228,17 @@ export class ChessScene3D {
     this.scene.environment = this.envRT.texture;
     pmremGenerator.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
-    this.camera.position.set(5.4, 7.6, 8.6);
+    this.camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 120);
+    const initScale = this.computeCameraDistanceScale(width / height);
+    this.camera.position.set(5.4 * initScale, 7.6 * initScale, 8.6 * initScale);
+    this.lastAspectPortrait = width / height < 1;
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(0, 0.25, 0);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.065;
     this.controls.minDistance = 6.2;
-    this.controls.maxDistance = 19.5;
+    this.controls.maxDistance = 36;
     this.controls.minPolarAngle = 0.14;
     this.controls.maxPolarAngle = Math.PI / 2 - 0.08;
     this.controls.enablePan = false;
@@ -342,25 +348,25 @@ export class ChessScene3D {
   private buildAllThemes(): Record<BoardThemeId, ThemeMaterials> {
     const a = this.maxAnisotropy;
 
-    // 1. Classic Walnut & Maple (Distraction-free matte tournament contrast)
-    const lightWoodTex = createWoodTexture('#F0E4CE', '#DFCCA8', '#F8EFE0', a, 1, true);
-    const darkWoodTex = createWoodTexture('#8B5E3C', '#744B2D', '#9F704C', a, 2, true);
+    // 1. Classic Walnut & Maple (High-contrast tournament board with crisp inlaid tile borders)
+    const lightWoodTex = createWoodTexture('#E0CCA9', '#CBB28A', '#ECE0C9', a, 1, true, '#6E4C2E');
+    const darkWoodTex = createWoodTexture('#855736', '#6D4427', '#9A6B47', a, 2, true, '#482A16');
     const cabinetWoodTex = createWoodTexture('#24160F', '#160C07', '#352116', a, 5, true);
-    const boxwoodPieceTex = createWoodTexture('#F3EAD8', '#DBC9A8', '#FCF7ED', a, 7, true);
+    const boxwoodPieceTex = createWoodTexture('#F8F2E4', '#E0CFAF', '#FFFBF2', a, 7, true);
     const ebonyPieceTex = createWoodTexture('#231D1A', '#120E0D', '#352B26', a, 9, true);
 
     const walnut: ThemeMaterials = {
       lightTile: new THREE.MeshStandardMaterial({
         map: lightWoodTex,
-        roughness: 0.82,
+        roughness: 0.84,
         metalness: 0.0,
-        envMapIntensity: 0.24,
+        envMapIntensity: 0.22,
       }),
       darkTile: new THREE.MeshStandardMaterial({
         map: darkWoodTex,
         roughness: 0.84,
         metalness: 0.0,
-        envMapIntensity: 0.24,
+        envMapIntensity: 0.22,
       }),
       frame: new THREE.MeshStandardMaterial({
         map: cabinetWoodTex,
@@ -381,11 +387,11 @@ export class ChessScene3D {
       pieces: {
         bodyWhite: new THREE.MeshPhysicalMaterial({
           map: boxwoodPieceTex,
-          color: 0xfbf5e8,
-          roughness: 0.34,
+          color: 0xfffaf0,
+          roughness: 0.32,
           metalness: 0.02,
-          clearcoat: 0.38,
-          clearcoatRoughness: 0.28,
+          clearcoat: 0.42,
+          clearcoatRoughness: 0.25,
         }),
         bodyBlack: new THREE.MeshPhysicalMaterial({
           map: ebonyPieceTex,
@@ -396,17 +402,17 @@ export class ChessScene3D {
           clearcoatRoughness: 0.26,
         }),
         accentWhite: new THREE.MeshStandardMaterial({
-          color: 0xd9ad62,
+          color: 0xb58034,
+          roughness: 0.28,
+          metalness: 0.78,
+        }),
+        accentBlack: new THREE.MeshStandardMaterial({
+          color: 0xd4a359,
           roughness: 0.26,
           metalness: 0.82,
         }),
-        accentBlack: new THREE.MeshStandardMaterial({
-          color: 0xc59347,
-          roughness: 0.28,
-          metalness: 0.82,
-        }),
         feltWhite: new THREE.MeshStandardMaterial({
-          color: 0x1b4d32,
+          color: 0x163d28,
           roughness: 0.94,
           metalness: 0.0,
         }),
@@ -415,29 +421,39 @@ export class ChessScene3D {
           roughness: 0.94,
           metalness: 0.0,
         }),
+        baseRimWhite: new THREE.MeshStandardMaterial({
+          color: 0x2f2116,
+          roughness: 0.42,
+          metalness: 0.35,
+        }),
+        baseRimBlack: new THREE.MeshStandardMaterial({
+          color: 0xc99a50,
+          roughness: 0.3,
+          metalness: 0.78,
+        }),
       },
       coordBg: '#21140D',
       coordText: '#D8B377',
       textures: [lightWoodTex, darkWoodTex, cabinetWoodTex, boxwoodPieceTex, ebonyPieceTex],
     };
 
-    // 2. Ivory & Slate (Clean glare-free honed stone)
-    const lightMarbleTex = createMarbleTexture('#F2F0EA', '#D4D2CC', '#E8E6DF', a, 12, true);
-    const darkMarbleTex = createMarbleTexture('#5B6773', '#49535E', '#6A7785', a, 15, true);
+    // 2. Ivory & Slate (Clean glare-free honed stone with crisp inlaid borders)
+    const lightMarbleTex = createMarbleTexture('#DFDCD2', '#C2BFB6', '#D5D2C8', a, 12, true, '#5C646E');
+    const darkMarbleTex = createMarbleTexture('#57636F', '#46505A', '#657280', a, 15, true, '#313942');
     const frameMarbleTex = createMarbleTexture('#191D22', '#2B3139', '#121519', a, 18, true);
 
     const marble: ThemeMaterials = {
       lightTile: new THREE.MeshStandardMaterial({
         map: lightMarbleTex,
-        roughness: 0.8,
+        roughness: 0.82,
         metalness: 0.0,
-        envMapIntensity: 0.24,
+        envMapIntensity: 0.22,
       }),
       darkTile: new THREE.MeshStandardMaterial({
         map: darkMarbleTex,
         roughness: 0.82,
         metalness: 0.02,
-        envMapIntensity: 0.24,
+        envMapIntensity: 0.22,
       }),
       frame: new THREE.MeshStandardMaterial({
         map: frameMarbleTex,
@@ -458,7 +474,7 @@ export class ChessScene3D {
       pieces: {
         bodyWhite: new THREE.MeshPhysicalMaterial({
           map: lightMarbleTex,
-          color: 0xf7f6f2,
+          color: 0xfbfaf6,
           roughness: 0.26,
           metalness: 0.02,
           clearcoat: 0.55,
@@ -472,9 +488,9 @@ export class ChessScene3D {
           clearcoatRoughness: 0.2,
         }),
         accentWhite: new THREE.MeshStandardMaterial({
-          color: 0xe0bb70,
-          roughness: 0.24,
-          metalness: 0.85,
+          color: 0xc49a4c,
+          roughness: 0.26,
+          metalness: 0.82,
         }),
         accentBlack: new THREE.MeshStandardMaterial({
           color: 0xc8cfd8,
@@ -491,28 +507,38 @@ export class ChessScene3D {
           roughness: 0.94,
           metalness: 0.0,
         }),
+        baseRimWhite: new THREE.MeshStandardMaterial({
+          color: 0x262d36,
+          roughness: 0.38,
+          metalness: 0.42,
+        }),
+        baseRimBlack: new THREE.MeshStandardMaterial({
+          color: 0xd0b373,
+          roughness: 0.28,
+          metalness: 0.8,
+        }),
       },
       coordBg: '#171B20',
       coordText: '#DFC389',
       textures: [lightMarbleTex, darkMarbleTex, frameMarbleTex],
     };
 
-    // 3. Silver & Graphite (High-contrast matte architectural palette)
-    const brushedLightTex = createBrushedMetalTexture('#CFD4DC', '#BCC3CE', a, true);
-    const brushedDarkTex = createBrushedMetalTexture('#47505E', '#39414E', a, true);
+    // 3. Silver & Graphite (High-contrast matte architectural palette with inlaid borders)
+    const brushedLightTex = createBrushedMetalTexture('#C1C7D2', '#AEB5C2', a, true, '#4B5463');
+    const brushedDarkTex = createBrushedMetalTexture('#454E5C', '#373F4B', a, true, '#242A33');
 
     const obsidian: ThemeMaterials = {
       lightTile: new THREE.MeshStandardMaterial({
         map: brushedLightTex,
-        roughness: 0.8,
-        metalness: 0.06,
-        envMapIntensity: 0.26,
+        roughness: 0.82,
+        metalness: 0.05,
+        envMapIntensity: 0.24,
       }),
       darkTile: new THREE.MeshStandardMaterial({
         map: brushedDarkTex,
         roughness: 0.82,
         metalness: 0.08,
-        envMapIntensity: 0.26,
+        envMapIntensity: 0.24,
       }),
       frame: new THREE.MeshStandardMaterial({
         color: 0x14171d,
@@ -531,11 +557,11 @@ export class ChessScene3D {
       }),
       pieces: {
         bodyWhite: new THREE.MeshPhysicalMaterial({
-          color: 0xf4ead2,
-          roughness: 0.28,
-          metalness: 0.14,
-          clearcoat: 0.42,
-          clearcoatRoughness: 0.22,
+          color: 0xfaf3e2,
+          roughness: 0.26,
+          metalness: 0.12,
+          clearcoat: 0.46,
+          clearcoatRoughness: 0.2,
         }),
         bodyBlack: new THREE.MeshPhysicalMaterial({
           color: 0x1c2028,
@@ -545,9 +571,9 @@ export class ChessScene3D {
           clearcoatRoughness: 0.22,
         }),
         accentWhite: new THREE.MeshStandardMaterial({
-          color: 0xe3ba6c,
-          roughness: 0.22,
-          metalness: 0.88,
+          color: 0xc99645,
+          roughness: 0.24,
+          metalness: 0.84,
         }),
         accentBlack: new THREE.MeshStandardMaterial({
           color: 0xd4a359,
@@ -564,28 +590,38 @@ export class ChessScene3D {
           roughness: 0.94,
           metalness: 0.0,
         }),
+        baseRimWhite: new THREE.MeshStandardMaterial({
+          color: 0x222730,
+          roughness: 0.36,
+          metalness: 0.48,
+        }),
+        baseRimBlack: new THREE.MeshStandardMaterial({
+          color: 0xd4a359,
+          roughness: 0.28,
+          metalness: 0.82,
+        }),
       },
       coordBg: '#13161B',
       coordText: '#DDA95C',
       textures: [brushedLightTex, brushedDarkTex],
     };
 
-    // 4. Ice & Nordic Blue (Calm glare-free cool contrast)
-    const lightIceTex = createBrushedMetalTexture('#E5EFF7', '#D6E4F0', a, true);
-    const darkNordicTex = createBrushedMetalTexture('#527894', '#43657E', a, true);
+    // 4. Ice & Nordic Blue (Calm glare-free cool contrast with inlaid borders)
+    const lightIceTex = createBrushedMetalTexture('#D1E2F0', '#BFD4E6', a, true, '#4F728F');
+    const darkNordicTex = createBrushedMetalTexture('#4D738F', '#3F6078', a, true, '#2B4559');
 
     const crystal: ThemeMaterials = {
       lightTile: new THREE.MeshStandardMaterial({
         map: lightIceTex,
-        roughness: 0.8,
+        roughness: 0.82,
         metalness: 0.02,
-        envMapIntensity: 0.25,
+        envMapIntensity: 0.24,
       }),
       darkTile: new THREE.MeshStandardMaterial({
         map: darkNordicTex,
         roughness: 0.82,
         metalness: 0.04,
-        envMapIntensity: 0.25,
+        envMapIntensity: 0.24,
       }),
       frame: new THREE.MeshStandardMaterial({
         color: 0x16202a,
@@ -604,7 +640,7 @@ export class ChessScene3D {
       }),
       pieces: {
         bodyWhite: new THREE.MeshPhysicalMaterial({
-          color: 0xf4f9ff,
+          color: 0xf8fbff,
           roughness: 0.22,
           metalness: 0.04,
           clearcoat: 0.65,
@@ -618,9 +654,9 @@ export class ChessScene3D {
           clearcoatRoughness: 0.18,
         }),
         accentWhite: new THREE.MeshStandardMaterial({
-          color: 0xcbe6f8,
-          roughness: 0.22,
-          metalness: 0.84,
+          color: 0x6296b8,
+          roughness: 0.26,
+          metalness: 0.76,
         }),
         accentBlack: new THREE.MeshStandardMaterial({
           color: 0x7cb9d9,
@@ -636,6 +672,16 @@ export class ChessScene3D {
           color: 0x122230,
           roughness: 0.94,
           metalness: 0.0,
+        }),
+        baseRimWhite: new THREE.MeshStandardMaterial({
+          color: 0x1d3145,
+          roughness: 0.36,
+          metalness: 0.45,
+        }),
+        baseRimBlack: new THREE.MeshStandardMaterial({
+          color: 0x8ecae6,
+          roughness: 0.26,
+          metalness: 0.78,
         }),
       },
       coordBg: '#141D26',
@@ -853,24 +899,43 @@ export class ChessScene3D {
     this.controls.enableZoom = !locked;
   }
 
+  private computeCameraDistanceScale(aspect: number): number {
+    // Portrait mobile viewports narrow horizontal FOV significantly; pull camera back so board fits with clean margins
+    const portraitFactor = aspect < 1 ? Math.min(2.2, 1.12 / Math.max(0.42, aspect)) : 1.0;
+    const userFactor = 1 / Math.max(0.62, Math.min(1.05, this.boardScale));
+    return portraitFactor * userFactor;
+  }
+
+  public setBoardScale(scale: number): void {
+    const clamped = Math.max(0.65, Math.min(1.0, scale));
+    if (Math.abs(clamped - this.boardScale) < 0.005) return;
+    this.boardScale = clamped;
+    if (!this.isTitleShowcase) {
+      this.setCameraPreset(this.currentPreset);
+    }
+    this.requestRender();
+  }
+
   public setCameraPreset(preset: CameraPreset): void {
+    this.currentPreset = preset;
     this.cameraTransition.active = true;
     this.cameraTransition.target.set(0, 0.25, 0);
+    const scale = this.computeCameraDistanceScale(this.camera.aspect || 1);
     switch (preset) {
       case 'white':
-        this.cameraTransition.pos.set(0, 8.4, 8.7);
+        this.cameraTransition.pos.set(0, 8.4 * scale, 8.7 * scale);
         break;
       case 'black':
-        this.cameraTransition.pos.set(0, 8.4, -8.7);
+        this.cameraTransition.pos.set(0, 8.4 * scale, -8.7 * scale);
         break;
       case 'top':
-        this.cameraTransition.pos.set(0, 12.6, 0.01);
+        this.cameraTransition.pos.set(0, 12.6 * scale, 0.01);
         break;
       case 'cinematic':
-        this.cameraTransition.pos.set(6.4, 6.2, 7.6);
+        this.cameraTransition.pos.set(6.4 * scale, 6.2 * scale, 7.6 * scale);
         break;
       case 'side':
-        this.cameraTransition.pos.set(9.2, 7.2, 0.0);
+        this.cameraTransition.pos.set(9.2 * scale, 7.2 * scale, 0.0);
         break;
     }
     this.requestRender();
@@ -909,7 +974,12 @@ export class ChessScene3D {
     fen: string,
     animInfo: BoardVisualState['lastMoveAnimation']
   ): void {
-    const chess = new Chess(fen);
+    let chess: Chess;
+    try {
+      chess = new Chess(fen);
+    } catch {
+      chess = new Chess();
+    }
     const theme = this.themeMaterials[this.currentTheme];
 
     // Check if we can smoothly animate an existing piece group rather than snapping
@@ -1152,47 +1222,81 @@ export class ChessScene3D {
       });
     }
 
-    // Last move subtle amber highlight (with gentle breathing pulse in post-game review)
+    // Last move subtle highlight (with origin-to-destination arrival glow & breathing pulse in post-game review)
     if (state.lastMove) {
       if (state.reviewMode) {
-        const moveKey = `${state.lastMove.from}-${state.lastMove.to}-${state.fen}`;
+        const moveKey = `${state.lastMove.from}-${state.lastMove.to}-${state.fen}-${state.reviewMoveTone ?? 'default'}`;
         if (moveKey !== this.lastReviewedMoveKey) {
           this.lastReviewedMoveKey = moveKey;
           this.reviewPulseClock = 0;
         }
-        const fromTile = addSquareOverlay(state.lastMove.from, 0xe5b869, 0.28, 0.007);
-        const fromRing = addRing(state.lastMove.from, 0.39, 0.455, 0xf3d28b, 0.52, 0.012);
-        const toTile = addSquareOverlay(state.lastMove.to, 0xf5c86b, 0.38, 0.008);
-        const toRing = addRing(state.lastMove.to, 0.39, 0.47, 0xfde68a, 0.72, 0.013);
+        const tone = state.reviewMoveTone ?? 'default';
+        const palette =
+          tone === 'brilliant'
+            ? { fromTile: 0x38bdf8, fromRing: 0x7dd3fc, toTile: 0x22d3ee, toRing: 0xa5f3fc }
+            : tone === 'best'
+              ? { fromTile: 0x34d399, fromRing: 0x6ee7b7, toTile: 0x10b981, toRing: 0xa7f3d0 }
+              : tone === 'mistake'
+                ? { fromTile: 0xfb923c, fromRing: 0xfdba74, toTile: 0xf97316, toRing: 0xfed7aa }
+                : tone === 'blunder'
+                  ? { fromTile: 0xf87171, fromRing: 0xfca5a5, toTile: 0xef4444, toRing: 0xfecaca }
+                  : { fromTile: 0xe5b869, fromRing: 0xf3d28b, toTile: 0xf5c86b, toRing: 0xfde68a };
+
+        const fromTile = addSquareOverlay(state.lastMove.from, palette.fromTile, 0.28, 0.007);
+        const fromRing = addRing(state.lastMove.from, 0.39, 0.455, palette.fromRing, 0.54, 0.012);
+        const toTile = addSquareOverlay(state.lastMove.to, palette.toTile, 0.38, 0.008);
+        const toRing = addRing(state.lastMove.to, 0.39, 0.47, palette.toRing, 0.74, 0.013);
+        // Subtle origin marker dot on the vacated source square so players trace move flow effortlessly
+        const originDotGeo = new THREE.CircleGeometry(0.11, 20);
+        originDotGeo.rotateX(-Math.PI / 2);
+        const originDotMat = new THREE.MeshBasicMaterial({
+          color: palette.fromRing,
+          transparent: true,
+          opacity: 0.45,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        });
+        const originDot = new THREE.Mesh(originDotGeo, originDotMat);
+        originDot.position.copy(squareToWorld(state.lastMove.from, BOARD_TOP_Y + 0.013));
+        this.highlightRoot.add(originDot);
+
         this.reviewPulseMeshes.push(
           {
             mesh: fromTile.mesh,
             mat: fromTile.mat,
-            baseOpacity: 0.22,
+            baseOpacity: 0.2,
             ampOpacity: 0.16,
             phaseOffset: 0,
           },
           {
             mesh: fromRing.mesh,
             mat: fromRing.mat,
-            baseOpacity: 0.36,
-            ampOpacity: 0.28,
+            baseOpacity: 0.34,
+            ampOpacity: 0.3,
             phaseOffset: 0,
             isRing: true,
           },
           {
+            mesh: originDot,
+            mat: originDotMat,
+            baseOpacity: 0.26,
+            ampOpacity: 0.28,
+            phaseOffset: 0,
+          },
+          {
             mesh: toTile.mesh,
             mat: toTile.mat,
-            baseOpacity: 0.3,
-            ampOpacity: 0.2,
-            phaseOffset: 0.65,
+            baseOpacity: 0.28,
+            ampOpacity: 0.22,
+            phaseOffset: 0.72,
           },
           {
             mesh: toRing.mesh,
             mat: toRing.mat,
-            baseOpacity: 0.5,
-            ampOpacity: 0.34,
-            phaseOffset: 0.65,
+            baseOpacity: 0.48,
+            ampOpacity: 0.36,
+            phaseOffset: 0.72,
             isRing: true,
           }
         );
@@ -1409,9 +1513,15 @@ export class ChessScene3D {
     if (this.disposed) return;
     const w = Math.max(this.container.clientWidth, 320);
     const h = Math.max(this.container.clientHeight, 240);
-    this.camera.aspect = w / h;
+    const nextAspect = w / h;
+    const isPortrait = nextAspect < 1;
+    this.camera.aspect = nextAspect;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    if (!this.isTitleShowcase && this.lastAspectPortrait !== isPortrait) {
+      this.setCameraPreset(this.currentPreset);
+    }
+    this.lastAspectPortrait = isPortrait;
     this.requestRender();
   }
 
@@ -1479,10 +1589,11 @@ export class ChessScene3D {
     // 1. Slow atmospheric title showcase camera orbit (GPU only so software GL stays snappy)
     if (this.isTitleShowcase && !this.isSoftwareGl) {
       this.titleOrbitAngle += dt * 0.14;
+      const mult = this.computeCameraDistanceScale(this.camera.aspect || 1);
       this.camera.position.set(
-        Math.sin(this.titleOrbitAngle) * 10.6,
-        7.3,
-        Math.cos(this.titleOrbitAngle) * 10.6
+        Math.sin(this.titleOrbitAngle) * 10.6 * mult,
+        7.3 * mult,
+        Math.cos(this.titleOrbitAngle) * 10.6 * mult
       );
       this.controls.target.set(0, 0.25, 0);
       activeMotion = true;
@@ -1572,14 +1683,16 @@ export class ChessScene3D {
       }
     });
 
-    // 5. Subtle origin-to-destination breathing pulse on last-move squares during post-game review
+    // 5. Subtle origin-to-destination arrival flash + breathing pulse on last-move squares during post-game review
     if (this.reviewPulseMeshes.length > 0 && !this.isSoftwareGl) {
       this.reviewPulseClock += dt;
+      // Gentle initial arrival boost that eases smoothly into the continuous pulse
+      const arrivalBoost = Math.exp(-this.reviewPulseClock * 3.4) * 0.2;
       for (const item of this.reviewPulseMeshes) {
-        const wave = 0.5 + 0.5 * Math.sin(this.reviewPulseClock * 2.8 - item.phaseOffset);
-        item.mat.opacity = item.baseOpacity + item.ampOpacity * wave;
+        const wave = 0.5 + 0.5 * Math.sin(this.reviewPulseClock * 2.85 - item.phaseOffset);
+        item.mat.opacity = Math.min(0.95, item.baseOpacity + item.ampOpacity * wave + arrivalBoost);
         if (item.isRing) {
-          const s = 0.985 + 0.035 * wave;
+          const s = 0.985 + 0.038 * wave + arrivalBoost * 0.08;
           item.mesh.scale.set(s, 1, s);
         }
       }

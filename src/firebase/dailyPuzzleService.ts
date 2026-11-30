@@ -92,7 +92,7 @@ export function subscribeToDailyPuzzleLeaderboard(
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      console.warn(`[Firestore ${OperationType.LIST} ${path}]`, error);
     }
   );
 }

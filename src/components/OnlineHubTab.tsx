@@ -26,6 +26,9 @@ import {
   KeyRound,
   RefreshCw,
   ShieldCheck,
+  Zap,
+  Users,
+  ChevronDown,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -70,6 +73,7 @@ interface OnlineHubTabProps {
     isPublic: boolean;
   }) => Promise<void>;
   onJoinOnlineMatch: (codeOrId: string) => Promise<string | null>;
+  onQuickMatch?: (timeControlId: string) => Promise<{ action: 'joined' | 'created'; match?: OnlineMatchDoc; error?: string }>;
   onOpenExistingMatch: (match: OnlineMatchDoc) => void;
   onAbortWaitingMatch: (matchId: string) => Promise<void>;
   onReplayOnlineMatch: (match: OnlineMatchDoc) => void;
@@ -118,6 +122,7 @@ export function OnlineHubTab({
   onUpdateProfile,
   onCreateOnlineMatch,
   onJoinOnlineMatch,
+  onQuickMatch,
   onOpenExistingMatch,
   onAbortWaitingMatch,
   onReplayOnlineMatch,
@@ -141,7 +146,8 @@ export function OnlineHubTab({
   const [feedbackInfo, setFeedbackInfo] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
 
-  // Authentication form state (Email/Password works cleanly on both Android APK & Web)
+  // Authentication form state (Google Gmail primary + collapsible Email/Password fallback)
+  const [showEmailForm, setShowEmailForm] = useState<boolean>(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [authEmail, setAuthEmail] = useState<string>('');
   const [authPassword, setAuthPassword] = useState<string>('');
@@ -341,14 +347,44 @@ export function OnlineHubTab({
     }
   };
 
+  const handleQuickConnect = async () => {
+    if (!onQuickMatch) return;
+    soundEngine.playUiClick();
+    setFeedbackError(null);
+    setFeedbackInfo(null);
+    setBusyAction('quickmatch');
+    try {
+      const res = await onQuickMatch(timeControlId);
+      if (res.error) {
+        setFeedbackError(res.error);
+      } else if (res.action === 'joined') {
+        setFeedbackInfo('Matched with a live opponent! Your game is ready on the board.');
+      } else {
+        setFeedbackInfo(
+          `No open opponent right now — created live public room ${res.match?.roomCode ?? ''} so others can connect instantly.`
+        );
+      }
+    } catch (e) {
+      setFeedbackError(e instanceof Error ? e.message : 'Quick connect failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleSaveProfile = async () => {
     if (!draftName.trim()) return;
     soundEngine.playUiClick();
     setBusyAction('profile');
     setFeedbackError(null);
+    setFeedbackInfo(null);
     try {
       await onUpdateProfile(draftName.trim(), draftBio.trim());
       setEditingProfile(false);
+      setFeedbackInfo(
+        canPlayRanked
+          ? 'Profile updated and synced to your cloud account.'
+          : 'Local player profile saved.'
+      );
     } catch (e) {
       setFeedbackError(e instanceof Error ? e.message : 'Could not update profile.');
     } finally {
@@ -379,6 +415,18 @@ export function OnlineHubTab({
   );
   const finishedMyMatches = myMatches.filter((m) => m.status === 'finished');
   const streakSummary = computePuzzleStreakSummary(puzzleSolvedDates, dailyDateKey);
+
+  // Active players seen within the last 5 minutes (plus live open lobby hosts)
+  const nowMs = Date.now();
+  const activeOnlinePlayers = leaderboard.filter((p) => {
+    if (p.uid === authUser?.uid) return false;
+    const updatedMs =
+      (p.updatedAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+    const isRecent = updatedMs > 0 && nowMs - updatedMs <= 5 * 60 * 1000;
+    const isHostingOpen = openMatches.some((m) => m.creatorUid === p.uid);
+    return isRecent || isHostingOpen;
+  });
+  const joinableOpenMatches = openMatches.filter((m) => m.creatorUid !== authUser?.uid);
 
   const handleGenerateShareCard = () => {
     soundEngine.playUiClick();
@@ -675,141 +723,161 @@ export function OnlineHubTab({
     if (authUser) return null;
 
     return (
-      <section className="p-4 rounded-xl bg-[#151822] border border-[#D4A359]/35 space-y-3">
+      <section className="p-4 rounded-xl bg-[#151822] border border-[#D4A359]/40 space-y-3">
         <div className="flex items-start gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-[#D4A359]/15 border border-[#D4A359]/40 flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-[#D4A359]/18 border border-[#D4A359]/45 flex items-center justify-center shrink-0">
             <KeyRound className="w-4 h-4 text-[#D4A359]" />
           </div>
           <div className="space-y-0.5">
             <h3 className="text-xs font-semibold text-[#F4F1EA]">
-              ChessNova Account &amp; Cloud Sync
+              Sign In with Gmail &amp; Cloud Sync
             </h3>
             <p className="text-[11px] text-[#9C9990] leading-relaxed">
-              Sign in with Email or Google to play live ranked matches, save cloud ratings, and
-              join global leaderboards.
+              One-tap Google (Gmail) login instantly verifies your account for live online
+              multiplayer, global Elo ratings, and cross-device sync.
             </p>
           </div>
         </div>
 
-        {/* Sign In vs Create Account Segmented Control */}
-        <div className="grid grid-cols-2 gap-1 bg-[#101219] p-1 rounded-lg border border-white/8">
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('signin');
-              setFeedbackError(null);
-              setFeedbackInfo(null);
-            }}
-            className={`py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-              authMode === 'signin'
-                ? 'bg-[#D4A359] text-[#111216]'
-                : 'text-[#B8B4A9] hover:text-[#F4F1EA]'
-            }`}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('signup');
-              setFeedbackError(null);
-              setFeedbackInfo(null);
-            }}
-            className={`py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-              authMode === 'signup'
-                ? 'bg-[#D4A359] text-[#111216]'
-                : 'text-[#B8B4A9] hover:text-[#F4F1EA]'
-            }`}
-          >
-            Create Account
-          </button>
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleEmailAuthSubmit();
-          }}
-          className="space-y-2"
-        >
-          {authMode === 'signup' && (
-            <input
-              type="text"
-              value={authDisplayName}
-              onChange={(e) => setAuthDisplayName(e.target.value)}
-              placeholder="Display Name (e.g. GrandmasterSam)"
-              maxLength={48}
-              className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-2 text-xs text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
-            />
-          )}
-          <input
-            type="email"
-            value={authEmail}
-            onChange={(e) => setAuthEmail(e.target.value)}
-            placeholder="Email address"
-            autoComplete="email"
-            className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-2 text-xs text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
-          />
-          <input
-            type="password"
-            value={authPassword}
-            onChange={(e) => setAuthPassword(e.target.value)}
-            placeholder={authMode === 'signup' ? 'Password (min 6 characters)' : 'Password'}
-            autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
-            className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-2 text-xs text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
-          />
-
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            {authMode === 'signin' ? (
-              <button
-                type="button"
-                disabled={busyAction !== null || !isOnlineNetwork}
-                onClick={() => void handleForgotPassword()}
-                className="text-[11px] text-[#D4A359] hover:underline cursor-pointer"
-              >
-                Forgot password?
-              </button>
-            ) : (
-              <span className="text-[10px] text-[#9C9990]">
-                Verification link sent on sign up
-              </span>
-            )}
-            <button
-              type="submit"
-              disabled={authLoading || busyAction !== null || !isOnlineNetwork}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] disabled:opacity-45 text-[#111216] text-xs font-semibold cursor-pointer"
-            >
-              <Mail className="w-3.5 h-3.5" />
-              <span>
-                {busyAction === 'email'
-                  ? 'Please wait...'
-                  : authMode === 'signup'
-                    ? 'Register & Verify'
-                    : 'Sign In'}
-              </span>
-            </button>
-          </div>
-        </form>
-
-        <div className="relative flex items-center py-0.5">
-          <div className="flex-grow border-t border-white/10" />
-          <span className="px-2 text-[10px] uppercase tracking-wider text-[#7D7A72]">or</span>
-          <div className="flex-grow border-t border-white/10" />
-        </div>
-
+        {/* Primary CTA: Google / Gmail Login */}
         <button
           type="button"
           disabled={authLoading || busyAction !== null || !isOnlineNetwork}
           onClick={handleSignIn}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#1E2230] hover:bg-[#272D3F] border border-white/12 disabled:opacity-45 text-[#F4F1EA] text-xs font-semibold transition-colors cursor-pointer"
+          className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-lg bg-[#D4A359] hover:bg-[#E2B56E] disabled:opacity-45 text-[#111216] text-xs font-semibold transition-colors cursor-pointer shadow-sm"
         >
-          <LogIn className="w-3.5 h-3.5 text-[#D4A359]" />
+          <span className="w-4 h-4 rounded-full bg-[#111216] text-[#F4F1EA] font-bold text-[10px] flex items-center justify-center shrink-0">
+            G
+          </span>
           <span>
             {authLoading || busyAction === 'signin'
               ? 'Connecting Google Account...'
-              : 'Continue with Google'}
+              : 'Continue with Google (Gmail)'}
           </span>
         </button>
+
+        {/* Secondary Collapsible Email & Password Auth */}
+        <div className="pt-1 border-t border-white/8">
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playUiClick();
+              setShowEmailForm((v) => !v);
+            }}
+            className="w-full flex items-center justify-between py-1 text-[11px] text-[#B8B4A9] hover:text-[#F4F1EA] cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Mail className="w-3.5 h-3.5 text-[#D4A359]" />
+              <span>Or use Email &amp; Password</span>
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${showEmailForm ? 'rotate-180' : ''}`}
+            />
+          </button>
+
+          {showEmailForm && (
+            <div className="mt-2.5 space-y-2.5">
+              <div className="grid grid-cols-2 gap-1 bg-[#101219] p-1 rounded-lg border border-white/8">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signin');
+                    setFeedbackError(null);
+                    setFeedbackInfo(null);
+                  }}
+                  className={`py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                    authMode === 'signin'
+                      ? 'bg-[#D4A359]/25 text-[#F4F1EA] border border-[#D4A359]/50'
+                      : 'text-[#B8B4A9] hover:text-[#F4F1EA]'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signup');
+                    setFeedbackError(null);
+                    setFeedbackInfo(null);
+                  }}
+                  className={`py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                    authMode === 'signup'
+                      ? 'bg-[#D4A359]/25 text-[#F4F1EA] border border-[#D4A359]/50'
+                      : 'text-[#B8B4A9] hover:text-[#F4F1EA]'
+                  }`}
+                >
+                  Create Account
+                </button>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleEmailAuthSubmit();
+                }}
+                className="space-y-2"
+              >
+                {authMode === 'signup' && (
+                  <input
+                    type="text"
+                    value={authDisplayName}
+                    onChange={(e) => setAuthDisplayName(e.target.value)}
+                    placeholder="Display Name (e.g. GrandmasterSam)"
+                    maxLength={48}
+                    className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-2 text-xs text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
+                  />
+                )}
+                <input
+                  type="email"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="Email address"
+                  autoComplete="email"
+                  className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-2 text-xs text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
+                />
+                <input
+                  type="password"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder={authMode === 'signup' ? 'Password (min 6 characters)' : 'Password'}
+                  autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+                  className="w-full rounded-md bg-[#101219] border border-white/12 px-2.5 py-2 text-xs text-[#F4F1EA] placeholder:text-[#6E6C66] focus:outline-none focus:border-[#D4A359]"
+                />
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  {authMode === 'signin' ? (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null || !isOnlineNetwork}
+                      onClick={() => void handleForgotPassword()}
+                      className="text-[11px] text-[#D4A359] hover:underline cursor-pointer"
+                    >
+                      Forgot password?
+                    </button>
+                  ) : (
+                    <span className="text-[10px] text-[#9C9990]">
+                      Verification link sent on sign up
+                    </span>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={authLoading || busyAction !== null || !isOnlineNetwork}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#1E2230] hover:bg-[#272D3F] border border-white/15 disabled:opacity-45 text-[#F4F1EA] text-xs font-semibold cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5 text-[#D4A359]" />
+                    <span>
+                      {busyAction === 'email'
+                        ? 'Please wait...'
+                        : authMode === 'signup'
+                          ? 'Register'
+                          : 'Sign In'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
       </section>
     );
   };
@@ -968,6 +1036,82 @@ export function OnlineHubTab({
 
       {subView === 'play' && canPlayRanked && (
         <div className="space-y-4">
+              {/* Players Online Now & 1-Click Quick Connect Matchmaking */}
+              <section className="p-3.5 rounded-lg bg-[#151822] border border-emerald-400/25 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="relative flex h-2.5 w-2.5 shrink-0">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-65" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400" />
+                    </span>
+                    <h4 className="text-xs font-semibold text-[#F4F1EA] truncate">
+                      Players Online Now
+                    </h4>
+                  </div>
+                  <span className="text-[11px] font-mono-tabular text-emerald-300 shrink-0">
+                    {activeOnlinePlayers.length + 1} active · {joinableOpenMatches.length} open
+                  </span>
+                </div>
+
+                {activeOnlinePlayers.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeOnlinePlayers.slice(0, 6).map((p) => {
+                      const openChallenge = joinableOpenMatches.find((m) => m.creatorUid === p.uid);
+                      return (
+                        <div
+                          key={p.uid}
+                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#101219] border border-white/10 text-[11px]"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                          <span className="text-[#E6E2D8] font-medium max-w-[96px] truncate">
+                            {p.displayName}
+                          </span>
+                          <span className="font-mono-tabular text-[#D4A359] text-[10px]">
+                            {p.rating}
+                          </span>
+                          {openChallenge && (
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => handleJoinByCode(openChallenge.roomCode)}
+                              className="ml-0.5 px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 text-[10px] font-semibold cursor-pointer"
+                            >
+                              Play
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-[11px] text-[#9C9990]">
+                    <Users className="w-3.5 h-3.5 text-[#D4A359] shrink-0" />
+                    <span>
+                      You&apos;re online in the lobby. Tap Quick Connect to pair with the next live
+                      player or open a public challenge.
+                    </span>
+                  </div>
+                )}
+
+                {onQuickMatch && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null || !playerProfile || !isOnlineNetwork}
+                    onClick={handleQuickConnect}
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 disabled:opacity-45 text-emerald-200 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>
+                      {busyAction === 'quickmatch'
+                        ? 'Finding Live Opponent...'
+                        : joinableOpenMatches.length > 0
+                          ? `Quick Connect (${joinableOpenMatches.length} Live Opponent Ready)`
+                          : `Quick Connect · Open ${timeControlId} Match`}
+                    </span>
+                  </button>
+                )}
+              </section>
+
               {/* Waiting Room Invite Card if user is currently waiting */}
               {activeOnlineMatch && activeOnlineMatch.status === 'waiting' && (
                 <section className="p-3.5 rounded-lg bg-[#191D29] border border-[#D4A359]/50 space-y-2.5">

@@ -24,16 +24,59 @@ interface Board2DProps {
   threatOverlay: ThreatOverlay | null;
   showThreatMap: boolean;
   showCoordinates?: boolean;
+  boardScale?: number;
   reviewMode?: boolean;
+  reviewMoveTone?: 'default' | 'brilliant' | 'best' | 'mistake' | 'blunder';
   onSquareClick: (sq: Square) => void;
   onBackgroundDoubleTap?: () => void;
 }
 
+const REVIEW_TONE_STYLES: Record<
+  'default' | 'brilliant' | 'best' | 'mistake' | 'blunder',
+  { fromBg: string; toBg: string; ringSoft: string; ringBright: string; dotColor: string }
+> = {
+  default: {
+    fromBg: 'rgba(229, 184, 105, 0.3)',
+    toBg: 'rgba(245, 200, 107, 0.44)',
+    ringSoft: 'rgba(245, 200, 107, 0.48)',
+    ringBright: 'rgba(253, 230, 138, 0.92)',
+    dotColor: 'rgba(253, 230, 138, 0.72)',
+  },
+  brilliant: {
+    fromBg: 'rgba(56, 189, 248, 0.28)',
+    toBg: 'rgba(34, 211, 238, 0.42)',
+    ringSoft: 'rgba(56, 189, 248, 0.52)',
+    ringBright: 'rgba(165, 243, 252, 0.94)',
+    dotColor: 'rgba(165, 243, 252, 0.78)',
+  },
+  best: {
+    fromBg: 'rgba(52, 211, 153, 0.26)',
+    toBg: 'rgba(16, 185, 129, 0.4)',
+    ringSoft: 'rgba(52, 211, 153, 0.48)',
+    ringBright: 'rgba(167, 243, 208, 0.92)',
+    dotColor: 'rgba(167, 243, 208, 0.76)',
+  },
+  mistake: {
+    fromBg: 'rgba(251, 146, 60, 0.28)',
+    toBg: 'rgba(249, 115, 22, 0.42)',
+    ringSoft: 'rgba(251, 146, 60, 0.5)',
+    ringBright: 'rgba(254, 215, 170, 0.92)',
+    dotColor: 'rgba(254, 215, 170, 0.78)',
+  },
+  blunder: {
+    fromBg: 'rgba(248, 113, 113, 0.3)',
+    toBg: 'rgba(239, 68, 68, 0.44)',
+    ringSoft: 'rgba(248, 113, 113, 0.52)',
+    ringBright: 'rgba(254, 202, 202, 0.94)',
+    dotColor: 'rgba(254, 202, 202, 0.8)',
+  },
+};
+
 const THEME_COLORS: Record<BoardThemeId, { light: string; dark: string; frame: string; coord: string }> = {
-  walnut: { light: '#F0E4CE', dark: '#8B5E3C', frame: '#24160F', coord: '#D8B377' },
-  marble: { light: '#F2F0EA', dark: '#5B6773', frame: '#191D22', coord: '#DFC389' },
-  obsidian: { light: '#CFD4DC', dark: '#47505E', frame: '#14171D', coord: '#DDA95C' },
-  crystal: { light: '#E5EFF7', dark: '#527894', frame: '#141D26', coord: '#9BD2EC' },
+  walnut: { light: '#E0CCA9', dark: '#855736', frame: '#24160F', coord: '#D8B377' },
+  marble: { light: '#DFDCD2', dark: '#57636F', frame: '#191D22', coord: '#DFC389' },
+  obsidian: { light: '#C1C7D2', dark: '#454E5C', frame: '#14171D', coord: '#DDA95C' },
+  crystal: { light: '#D1E2F0', dark: '#4D738F', frame: '#141D26', coord: '#9BD2EC' },
 };
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -63,13 +106,20 @@ export function Board2D({
   threatOverlay,
   showThreatMap,
   showCoordinates = true,
+  boardScale = 1,
   reviewMode = false,
+  reviewMoveTone = 'default',
   onSquareClick,
   onBackgroundDoubleTap,
 }: Board2DProps) {
   const lastBgTapRef = useRef<{ ts: number; x: number; y: number }>({ ts: 0, x: 0, y: 0 });
-  const chess = new Chess(fen);
-  const colors = THEME_COLORS[theme];
+  let chess: Chess;
+  try {
+    chess = new Chess(fen);
+  } catch {
+    chess = new Chess();
+  }
+  const colors = THEME_COLORS[theme] ?? THEME_COLORS.walnut;
 
   const rows = flipped ? [...RANKS].reverse() : RANKS;
   const cols = flipped ? [...FILES].reverse() : FILES;
@@ -95,8 +145,11 @@ export function Board2D({
       className="w-full h-full flex items-center justify-center p-2.5 sm:p-5 select-none"
     >
       <div
-        className="relative aspect-square w-full max-w-[min(84vh,94vw,760px)] rounded-xl p-2 sm:p-3.5 shadow-2xl border border-white/10"
-        style={{ backgroundColor: colors.frame }}
+        className="relative aspect-square rounded-xl p-2 sm:p-3.5 shadow-2xl border border-white/10 transition-all duration-200"
+        style={{
+          backgroundColor: colors.frame,
+          width: `min(${Math.round(76 * Math.max(0.6, Math.min(1, boardScale)))}vh, ${Math.round(92 * Math.max(0.6, Math.min(1, boardScale)))}vw, ${Math.round(740 * Math.max(0.6, Math.min(1, boardScale)))}px)`,
+        }}
       >
         <div className="relative w-full h-full grid grid-cols-8 grid-rows-8 rounded-md overflow-hidden ring-1 ring-[#D4A359]/40">
           {rows.map((rank, rIdx) =>
@@ -122,19 +175,38 @@ export function Board2D({
                   type="button"
                   onClick={() => onSquareClick(sq)}
                   aria-label={`Square ${sq}${piece ? ` ${piece.color === 'w' ? 'White' : 'Black'} ${piece.type}` : ''}`}
-                  className="relative w-full h-full flex items-center justify-center focus-visible:outline-2 focus-visible:outline-[#D4A359] cursor-pointer"
+                  className="relative w-full h-full flex items-center justify-center focus-visible:outline-2 focus-visible:outline-[#D4A359] cursor-pointer shadow-[inset_0_0_0_0.75px_rgba(18,14,10,0.22)]"
                   style={{ backgroundColor: isLight ? colors.light : colors.dark }}
                 >
-                  {/* Last move highlight (subtle staggered pulse during post-game review) */}
+                  {/* Last move highlight (subtle staggered origin-to-destination pulse during post-game review) */}
                   {isLast &&
-                    (reviewMode ? (
-                      <span
-                        className={`absolute inset-0 pointer-events-none ${
-                          isLastTo
-                            ? 'bg-[#F5C86B]/45 review-move-pulse-to'
-                            : 'bg-[#E5B869]/32 review-move-pulse-from'
-                        }`}
-                      />
+                    (reviewMode && lastMove ? (
+                      (() => {
+                        const toneStyle = REVIEW_TONE_STYLES[reviewMoveTone];
+                        return (
+                          <>
+                            <span
+                              key={`rev-${lastMove.from}-${lastMove.to}-${sq}-${reviewMoveTone}`}
+                              className={`absolute inset-0 pointer-events-none ${
+                                isLastTo ? 'review-move-pulse-to' : 'review-move-pulse-from'
+                              }`}
+                              style={
+                                {
+                                  backgroundColor: isLastTo ? toneStyle.toBg : toneStyle.fromBg,
+                                  '--review-ring-soft': toneStyle.ringSoft,
+                                  '--review-ring-bright': toneStyle.ringBright,
+                                } as React.CSSProperties
+                              }
+                            />
+                            {isLastFrom && !piece && (
+                              <span
+                                className="w-[18%] h-[18%] rounded-full pointer-events-none z-10 review-move-pulse-from"
+                                style={{ backgroundColor: toneStyle.dotColor }}
+                              />
+                            )}
+                          </>
+                        );
+                      })()
                     ) : (
                       <span className="absolute inset-0 bg-[#D4A359]/35 pointer-events-none" />
                     ))}

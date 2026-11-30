@@ -8,10 +8,13 @@ export interface PieceMaterialBundle {
   accentBlack: THREE.Material;
   feltWhite: THREE.Material;
   feltBlack: THREE.Material;
+  baseRimWhite: THREE.Material;
+  baseRimBlack: THREE.Material;
 }
 
 export interface PieceGeometryCache {
   felt: THREE.CylinderGeometry;
+  baseRim: THREE.TorusGeometry;
   pawnBody: THREE.LatheGeometry;
   pawnHead: THREE.SphereGeometry;
   pawnCollar: THREE.TorusGeometry;
@@ -99,6 +102,8 @@ function createKnightManeGeometry(): THREE.ExtrudeGeometry {
 
 export function createPieceGeometryCache(): PieceGeometryCache {
   const felt = new THREE.CylinderGeometry(0.35, 0.36, 0.028, 32);
+  const baseRim = new THREE.TorusGeometry(0.348, 0.026, 12, 32);
+  baseRim.rotateX(Math.PI / 2);
 
   const pawnBody = makeLathe([
     [0.31, 0.02],
@@ -211,6 +216,7 @@ export function createPieceGeometryCache(): PieceGeometryCache {
 
   return {
     felt,
+    baseRim,
     pawnBody,
     pawnHead,
     pawnCollar,
@@ -254,11 +260,12 @@ export function buildChessPieceGroup(
   const bodyMat = color === 'w' ? materials.bodyWhite : materials.bodyBlack;
   const accentMat = color === 'w' ? materials.accentWhite : materials.accentBlack;
   const feltMat = color === 'w' ? materials.feltWhite : materials.feltBlack;
+  const rimMat = color === 'w' ? materials.baseRimWhite : materials.baseRimBlack;
 
   const addPart = (
     geo: THREE.BufferGeometry,
     mat: THREE.Material,
-    role: 'body' | 'accent' | 'felt',
+    role: 'body' | 'accent' | 'felt' | 'rim',
     pos?: [number, number, number],
     rot?: [number, number, number],
     scale?: [number, number, number]
@@ -275,8 +282,9 @@ export function buildChessPieceGroup(
     return mesh;
   };
 
-  const feltScale = type === 'p' ? 0.87 : type === 'k' ? 1.12 : type === 'q' ? 1.07 : 0.97;
+  const feltScale = type === 'p' ? 0.88 : type === 'k' ? 1.14 : type === 'q' ? 1.08 : 0.98;
   addPart(cache.felt, feltMat, 'felt', [0, 0.014, 0], undefined, [feltScale, 1, feltScale]);
+  addPart(cache.baseRim, rimMat, 'rim', [0, 0.036, 0], undefined, [feltScale * 0.99, 1, feltScale * 0.99]);
 
   switch (type) {
     case 'p': {
@@ -353,7 +361,7 @@ export function applyThemeToPieceGroup(
 ): void {
   group.traverse((child) => {
     if (child instanceof THREE.Mesh) {
-      const role = child.userData.materialRole as 'body' | 'accent' | 'felt' | undefined;
+      const role = child.userData.materialRole as 'body' | 'accent' | 'felt' | 'rim' | undefined;
       const color = child.userData.pieceColor as Color | undefined;
       if (!role || !color) return;
       if (role === 'body') {
@@ -362,6 +370,8 @@ export function applyThemeToPieceGroup(
         child.material = color === 'w' ? materials.accentWhite : materials.accentBlack;
       } else if (role === 'felt') {
         child.material = color === 'w' ? materials.feltWhite : materials.feltBlack;
+      } else if (role === 'rim') {
+        child.material = color === 'w' ? materials.baseRimWhite : materials.baseRimBlack;
       }
     }
   });
@@ -380,6 +390,8 @@ export function buildGhostPieceGroup(
     accentBlack: ghostMat,
     feltWhite: ghostMat,
     feltBlack: ghostMat,
+    baseRimWhite: ghostMat,
+    baseRimBlack: ghostMat,
   };
   const g = buildChessPieceGroup(type, color, cache, bundle, false);
   g.traverse((c) => {

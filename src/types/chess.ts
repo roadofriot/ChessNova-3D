@@ -31,13 +31,13 @@ export interface DifficultyProfile {
 export const DIFFICULTY_PROFILES: Record<DifficultyId, DifficultyProfile> = {
   basic: {
     id: 'basic',
-    label: 'Beginner',
+    label: 'Basic',
     elo: 850,
     depth: 1,
     maxTimeMs: 45,
     noiseCp: 160,
     blunderChance: 0.22,
-    description: 'Fast, approachable play with relaxed tactical vision for beginners.',
+    description: 'Fast, approachable play with relaxed tactical vision for casual matches.',
   },
   intermediate: {
     id: 'intermediate',
@@ -62,7 +62,7 @@ export const DIFFICULTY_PROFILES: Record<DifficultyId, DifficultyProfile> = {
   // Legacy difficulty keys retained for saved-session compatibility
   beginner: {
     id: 'beginner',
-    label: 'Beginner',
+    label: 'Basic',
     elo: 850,
     depth: 1,
     maxTimeMs: 45,
@@ -72,7 +72,7 @@ export const DIFFICULTY_PROFILES: Record<DifficultyId, DifficultyProfile> = {
   },
   easy: {
     id: 'easy',
-    label: 'Beginner',
+    label: 'Basic',
     elo: 1000,
     depth: 2,
     maxTimeMs: 80,
@@ -350,10 +350,23 @@ export function shouldAutoTapClock(
   return config.autoPunchBotClock !== false;
 }
 
+export interface TimeoutSummary {
+  timedOutColor: Color;
+  totalMatchMs: number;
+  movesPlayed: number;
+  whiteTotalMs: number;
+  blackTotalMs: number;
+  whiteAvgMs: number;
+  blackAvgMs: number;
+  opponentRemainingSec: number;
+  awaitingTapOut: boolean;
+}
+
 export interface GameOverState {
   winner: Color | 'draw';
   resultCode: '1-0' | '0-1' | '1/2-1/2';
   reason: string;
+  timeoutSummary?: TimeoutSummary;
 }
 
 export interface AudioSettings {

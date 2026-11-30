@@ -12,6 +12,8 @@ import {
   Globe,
   Hand,
   Timer,
+  Clock,
+  ChevronDown,
 } from 'lucide-react';
 import {
   CORE_DIFFICULTY_IDS,
@@ -190,38 +192,65 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
             </div>
           )}
 
-          {/* Engine Difficulty (for Single Player vs AI) */}
+          {/* Engine Difficulty Dropdown (for Single Player / Play vs Bot) */}
           {mode === 'ai' && (
-            <div>
-              <div className="flex items-baseline justify-between mb-2">
-                <label className="text-xs font-medium text-[#B8B4A9]">Bot Opponent Strength</label>
+            <div className="space-y-2.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <label
+                  htmlFor="bot-difficulty-select"
+                  className="text-xs font-medium text-[#B8B4A9]"
+                >
+                  Bot Difficulty Level
+                </label>
                 <span className="text-xs font-mono-tabular text-[#D4A359]">
-                  Est. {DIFFICULTY_PROFILES[difficulty].elo} ELO · Fast {DIFFICULTY_PROFILES[difficulty].maxTimeMs}ms
+                  Est. {DIFFICULTY_PROFILES[normalizeDifficultyId(difficulty)].elo} ELO ·{' '}
+                  {DIFFICULTY_PROFILES[normalizeDifficultyId(difficulty)].maxTimeMs}ms reply
                 </span>
+              </div>
+              <div className="relative">
+                <select
+                  id="bot-difficulty-select"
+                  value={normalizeDifficultyId(difficulty)}
+                  onChange={(e) => setDifficulty(normalizeDifficultyId(e.target.value))}
+                  className="w-full appearance-none rounded-lg bg-[#181B24] border border-[#D4A359]/45 px-3.5 py-2.5 pr-9 text-xs font-semibold text-[#F4F1EA] focus:outline-none focus:border-[#D4A359] cursor-pointer"
+                >
+                  {CORE_DIFFICULTY_IDS.map((id) => {
+                    const prof = DIFFICULTY_PROFILES[id];
+                    return (
+                      <option key={id} value={id} className="bg-[#12141B] text-[#F4F1EA]">
+                        {prof.label} — Est. {prof.elo} ELO (Depth {prof.depth}, ~{prof.maxTimeMs}ms)
+                      </option>
+                    );
+                  })}
+                </select>
+                <ChevronDown className="w-4 h-4 text-[#D4A359] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {CORE_DIFFICULTY_IDS.map((id) => {
                   const prof = DIFFICULTY_PROFILES[id];
+                  const isSelected = normalizeDifficultyId(difficulty) === id;
                   return (
                     <button
                       key={id}
                       type="button"
                       onClick={() => setDifficulty(id)}
-                      className={`px-3 py-2.5 rounded-lg text-left border transition-colors cursor-pointer ${
-                        difficulty === id
+                      className={`px-3 py-2 rounded-lg text-left border transition-colors cursor-pointer ${
+                        isSelected
                           ? 'bg-[#D4A359]/18 border-[#D4A359] text-[#F4F1EA]'
                           : 'bg-[#181B24] border-white/10 text-[#C8C4BA] hover:border-white/20'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center justify-between gap-1.5">
                         <span className="text-xs font-semibold">{prof.label}</span>
-                        <span className="text-[11px] font-mono-tabular text-[#9C9990]">{prof.elo}</span>
+                        <span className="text-[10px] font-mono-tabular text-[#9C9990]">{prof.elo}</span>
                       </div>
                     </button>
                   );
                 })}
               </div>
-              <p className="mt-2 text-xs text-[#9C9990]">{DIFFICULTY_PROFILES[difficulty].description}</p>
+              <p className="text-xs text-[#9C9990]">
+                {DIFFICULTY_PROFILES[normalizeDifficultyId(difficulty)].description}
+              </p>
             </div>
           )}
 
@@ -230,51 +259,53 @@ export function NewGameModal({ initialConfig, onStart, onOpenOnline, onClose }: 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="p-3 rounded-lg bg-[#161923] border border-white/10 space-y-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#F4F1EA]">White Bot</span>
+                  <label htmlFor="bot-white-difficulty-select" className="font-semibold text-[#F4F1EA]">
+                    White Bot
+                  </label>
                   <span className="font-mono-tabular text-[#D4A359]">
-                    {DIFFICULTY_PROFILES[botWhiteDifficulty].elo}
+                    {DIFFICULTY_PROFILES[normalizeDifficultyId(botWhiteDifficulty)].elo}
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {CORE_DIFFICULTY_IDS.map((id) => (
-                    <button
-                      key={`w-${id}`}
-                      type="button"
-                      onClick={() => setBotWhiteDifficulty(id)}
-                      className={`px-2 py-1.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
-                        botWhiteDifficulty === id
-                          ? 'bg-[#D4A359]/20 border-[#D4A359] text-[#F4F1EA]'
-                          : 'bg-[#11141D] border-white/8 text-[#B8B4A9] hover:border-white/20'
-                      }`}
-                    >
-                      {DIFFICULTY_PROFILES[id].label}
-                    </button>
-                  ))}
+                <div className="relative">
+                  <select
+                    id="bot-white-difficulty-select"
+                    value={normalizeDifficultyId(botWhiteDifficulty)}
+                    onChange={(e) => setBotWhiteDifficulty(normalizeDifficultyId(e.target.value))}
+                    className="w-full appearance-none rounded-md bg-[#11141D] border border-white/15 px-2.5 py-2 pr-8 text-xs font-medium text-[#F4F1EA] focus:outline-none focus:border-[#D4A359] cursor-pointer"
+                  >
+                    {CORE_DIFFICULTY_IDS.map((id) => (
+                      <option key={`w-${id}`} value={id} className="bg-[#12141B] text-[#F4F1EA]">
+                        {DIFFICULTY_PROFILES[id].label} ({DIFFICULTY_PROFILES[id].elo})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-[#D4A359] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
                 </div>
               </div>
 
               <div className="p-3 rounded-lg bg-[#161923] border border-white/10 space-y-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#F4F1EA]">Black Bot</span>
+                  <label htmlFor="bot-black-difficulty-select" className="font-semibold text-[#F4F1EA]">
+                    Black Bot
+                  </label>
                   <span className="font-mono-tabular text-[#D4A359]">
-                    {DIFFICULTY_PROFILES[botBlackDifficulty].elo}
+                    {DIFFICULTY_PROFILES[normalizeDifficultyId(botBlackDifficulty)].elo}
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {CORE_DIFFICULTY_IDS.map((id) => (
-                    <button
-                      key={`b-${id}`}
-                      type="button"
-                      onClick={() => setBotBlackDifficulty(id)}
-                      className={`px-2 py-1.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
-                        botBlackDifficulty === id
-                          ? 'bg-[#D4A359]/20 border-[#D4A359] text-[#F4F1EA]'
-                          : 'bg-[#11141D] border-white/8 text-[#B8B4A9] hover:border-white/20'
-                      }`}
-                    >
-                      {DIFFICULTY_PROFILES[id].label}
-                    </button>
-                  ))}
+                <div className="relative">
+                  <select
+                    id="bot-black-difficulty-select"
+                    value={normalizeDifficultyId(botBlackDifficulty)}
+                    onChange={(e) => setBotBlackDifficulty(normalizeDifficultyId(e.target.value))}
+                    className="w-full appearance-none rounded-md bg-[#11141D] border border-white/15 px-2.5 py-2 pr-8 text-xs font-medium text-[#F4F1EA] focus:outline-none focus:border-[#D4A359] cursor-pointer"
+                  >
+                    {CORE_DIFFICULTY_IDS.map((id) => (
+                      <option key={`b-${id}`} value={id} className="bg-[#12141B] text-[#F4F1EA]">
+                        {DIFFICULTY_PROFILES[id].label} ({DIFFICULTY_PROFILES[id].elo})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-[#D4A359] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
                 </div>
               </div>
             </div>
@@ -565,6 +596,69 @@ export function GameOverModal({
           <span>{openingName ?? 'Custom Position'}</span>
           <span className="font-mono-tabular">{Math.ceil(moveCount / 2)} moves</span>
         </div>
+
+        {gameOver.timeoutSummary && (() => {
+          const ts = gameOver.timeoutSummary;
+          const fmtSec = (sec: number) => {
+            const s = Math.max(0, Math.floor(sec));
+            const m = Math.floor(s / 60);
+            const r = s % 60;
+            return `${m}:${String(r).padStart(2, '0')}`;
+          };
+          const fmtMs = (ms: number) => {
+            const totalSec = Math.max(0, Math.round(ms / 1000));
+            const m = Math.floor(totalSec / 60);
+            const s = totalSec % 60;
+            return m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${(ms / 1000).toFixed(1)}s`;
+          };
+          const timedOutLabel = ts.timedOutColor === 'w' ? 'White' : 'Black';
+          const oppLabel = ts.timedOutColor === 'w' ? 'Black' : 'White';
+          return (
+            <div className="mt-4 p-3.5 rounded-lg bg-red-500/10 border border-red-400/35 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-red-200">
+                  <Clock className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                  <span>
+                    {timedOutLabel} Timed Out
+                    {ts.awaitingTapOut ? ' (Tap-Out Expired)' : ''}
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono-tabular text-[#F4F1EA]">
+                  Elapsed {fmtMs(ts.totalMatchMs)}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-2 rounded bg-[#101219] border border-white/8">
+                  <div className="text-[10px] text-[#9C9990]">White Used</div>
+                  <div className="text-xs font-mono-tabular font-semibold text-[#F4F1EA]">
+                    {fmtMs(ts.whiteTotalMs)}
+                  </div>
+                  <div className="text-[9px] font-mono-tabular text-[#7D7A72]">
+                    avg {ts.whiteAvgMs > 0 ? fmtMs(ts.whiteAvgMs) : '—'}
+                  </div>
+                </div>
+                <div className="p-2 rounded bg-[#101219] border border-white/8">
+                  <div className="text-[10px] text-[#9C9990]">Black Used</div>
+                  <div className="text-xs font-mono-tabular font-semibold text-[#D4A359]">
+                    {fmtMs(ts.blackTotalMs)}
+                  </div>
+                  <div className="text-[9px] font-mono-tabular text-[#7D7A72]">
+                    avg {ts.blackAvgMs > 0 ? fmtMs(ts.blackAvgMs) : '—'}
+                  </div>
+                </div>
+                <div className="p-2 rounded bg-[#101219] border border-white/8">
+                  <div className="text-[10px] text-[#9C9990]">{oppLabel} Left</div>
+                  <div className="text-xs font-mono-tabular font-semibold text-emerald-300">
+                    {fmtSec(ts.opponentRemainingSec)}
+                  </div>
+                  <div className="text-[9px] font-mono-tabular text-[#7D7A72]">
+                    {ts.movesPlayed} plies
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="mt-5 flex flex-col gap-2.5">
           <button

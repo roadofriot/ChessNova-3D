@@ -10,6 +10,7 @@ import {
   Volume2,
   VolumeX,
   Plus,
+  Minus,
   BookOpen,
   BarChart3,
   Puzzle,
@@ -61,6 +62,7 @@ import {
   type PlayerProfile,
   type ProgressiveHint,
   type SavedGameRecord,
+  type TimeoutSummary,
   type ViewDimension,
   type VisualArrow,
 } from './types/chess';
@@ -86,6 +88,7 @@ import {
 import { detectOpening } from './data/openings';
 import { OPENING_REPERTOIRE } from './data/openingRepertoire';
 import { normalizeSolvedDateKeys } from './utils/puzzleStreak';
+import { computeMovePacingSummary, formatMoveDurationMs } from './utils/moveTiming';
 import {
   CURATED_PUZZLES,
   formatSolveDuration,
@@ -132,6 +135,7 @@ import {
   subscribeToOpenMatches,
   subscribeToPlayerProfile,
   syncPrivateAccountPrefs,
+  touchPlayerPresence,
   updateDrawOffer,
   updatePlayerProfileInfo,
 } from './firebase/multiplayerService';
@@ -164,6 +168,7 @@ interface PersistedPrefs {
   cameraLocked: boolean;
   showCoordinates: boolean;
   animateMoves: boolean;
+  boardScale: number;
   muted?: boolean;
   audioSettings: AudioSettings;
   puzzleRating: number;
@@ -187,6 +192,27 @@ interface PersistedActiveGame {
 
 const VALID_THEMES: BoardThemeId[] = ['walnut', 'marble', 'obsidian', 'crystal'];
 
+function safeCreateChess(fen?: string): Chess {
+  try {
+    return new Chess(fen && fen.trim() ? fen : START_FEN);
+  } catch {
+    return new Chess();
+  }
+}
+
+function getDefaultBoardScale(): number {
+  if (typeof window !== 'undefined' && window.innerWidth < 640 && window.innerHeight > window.innerWidth) {
+    return 0.86;
+  }
+  return 1.0;
+}
+
+function clampBoardScale(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0.65, Math.min(1.0, Math.round(value * 100) / 100))
+    : fallback;
+}
+
 function normalizeTheme(value: unknown): BoardThemeId {
   return typeof value === 'string' && VALID_THEMES.includes(value as BoardThemeId)
     ? (value as BoardThemeId)
@@ -204,6 +230,7 @@ function clampUnit(value: unknown, fallback: number): number {
 }
 
 function loadPrefs(): PersistedPrefs {
+  const defaultBoardScale = getDefaultBoardScale();
   try {
     const raw = localStorage.getItem(STORAGE_PREFS_KEY);
     if (raw) {
@@ -259,6 +286,7 @@ function loadPrefs(): PersistedPrefs {
         showCoordinates:
           typeof parsed.showCoordinates === 'boolean' ? parsed.showCoordinates : true,
         animateMoves: typeof parsed.animateMoves === 'boolean' ? parsed.animateMoves : true,
+        boardScale: clampBoardScale(parsed.boardScale, defaultBoardScale),
         muted: audioSettings.masterMuted,
         audioSettings,
         puzzleRating: parsed.puzzleRating ?? 1000,
@@ -280,6 +308,7 @@ function loadPrefs(): PersistedPrefs {
     cameraLocked: false,
     showCoordinates: true,
     animateMoves: true,
+    boardScale: defaultBoardScale,
     muted: false,
     audioSettings: { ...DEFAULT_AUDIO_SETTINGS },
     puzzleRating: 1000,
@@ -396,7 +425,7 @@ function computeCapturedAndMaterial(fen: string): {
   const wNow: Record<PieceSymbol, number> = { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 };
   const bNow: Record<PieceSymbol, number> = { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 };
 
-  const chess = new Chess(fen);
+  const chess = safeCreateChess(fen);
   let wMat = 0;
   let bMat = 0;
   chess.board().forEach((row) =>
@@ -461,6 +490,7 @@ export default function App() {
     savedActiveSnapshot?.showCoordinates ?? initialPrefs.showCoordinates
   );
   const [animateMoves, setAnimateMoves] = useState<boolean>(initialPrefs.animateMoves);
+  const [boardScale, setBoardScale] = useState<number>(() => initialPrefs.boardScale);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(initialPrefs.audioSettings);
   const [entitlement, setEntitlement] = useState<EntitlementState>(() => loadSavedEntitlement());
   const [controlsOpen, setControlsOpen] = useState<boolean>(false);
@@ -523,6 +553,9 @@ export default function App() {
   const clocksRef = useRef<{ w: number; b: number }>(clocks);
   clocksRef.current = clocks;
   const [awaitingClockPunch, setAwaitingClockPunch] = useState<Color | null>(null);
+  const [turnElapsedSec, setTurnElapsedSec] = useState<number>(0);
+  const [timeoutBanner, setTimeoutBanner] = useState<TimeoutSummary | null>(null);
+  const [verifiedRefreshTick, setVerifiedRefreshTick] = useState<number>(0);
 
   // Engine Analysis, Progressive Hints & Coach
   const [engineAnalysis, setEngineAnalysis] = useState<EngineAnalysisResult | null>(null);
@@ -608,6 +641,8 @@ export default function App() {
   const lastSyncedOnlineMoveCountRef = useRef<number>(-1);
   const onlineGameOverShownRef = useRef<string | null>(null);
   const turnStartMsRef = useRef<number>(performance.now());
+  const matchStartMsRef = useRef<number>(performance.now());
+  const lastTickSecondRef = useRef<number>(-1);
   const lastOnlineClocksRef = useRef<{ w: number; b: number } | null>(null);
 
   useEffect(() => {
@@ -641,54 +676,52 @@ export default function App() {
     };
   }, []);
 
-  // Firebase Google Auth & Real-Time Firestore Subscriptions (only active when signed in)
+  // Firebase Auth listener (Google / Gmail & Email)
   useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthLoading(false);
+    });
+    return () => {
+      unsubAuth();
+    };
+  }, []);
+
+  // Real-Time Firestore Subscriptions (strictly gated on emailVerified to prevent permission crashes)
+  const verifiedUid = authUser?.emailVerified ? authUser.uid : null;
+  useEffect(() => {
+    if (!authUser || !verifiedUid) {
+      setPlayerProfile(null);
+      setLeaderboard([]);
+      setOpenMatches([]);
+      setMyOnlineMatches([]);
+      cloudPrefsLoadedRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
     let unsubProfile: (() => void) | null = null;
     let unsubLeaderboard: (() => void) | null = null;
     let unsubOpen: (() => void) | null = null;
     let unsubMyMatches: (() => void) | null = null;
 
-    const cleanupSubs = () => {
-      unsubProfile?.();
-      unsubLeaderboard?.();
-      unsubOpen?.();
-      unsubMyMatches?.();
-      unsubProfile = null;
-      unsubLeaderboard = null;
-      unsubOpen = null;
-      unsubMyMatches = null;
-    };
-
-    const unsubAuth = onAuthStateChanged(auth, async (user) => {
-      cleanupSubs();
-      if (!user) {
-        setAuthUser(null);
-        setPlayerProfile(null);
-        setLeaderboard([]);
-        setOpenMatches([]);
-        setMyOnlineMatches([]);
-        cloudPrefsLoadedRef.current = false;
-        setAuthLoading(false);
-        return;
-      }
-
-      setAuthUser(user);
-      setAuthLoading(false);
-
+    (async () => {
       try {
-        await ensurePlayerProfile(user, visualPrefsRef.current);
-        const cloudPrefs = await loadPrivateAccountPrefs(user.uid);
-        if (cloudPrefs && !savedActiveSnapshot) {
+        await ensurePlayerProfile(authUser, visualPrefsRef.current);
+        if (cancelled) return;
+        const cloudPrefs = await loadPrivateAccountPrefs(verifiedUid);
+        if (!cancelled && cloudPrefs && !savedActiveSnapshot) {
           setTheme(normalizeTheme(cloudPrefs.preferredTheme));
           setViewDim(normalizeViewDim(cloudPrefs.preferredViewDim));
           setShowCoordinates(cloudPrefs.showCoordinates);
         }
         cloudPrefsLoadedRef.current = true;
       } catch (err) {
-        console.error('Failed to bootstrap player profile:', err);
+        console.warn('Failed to bootstrap player profile:', err);
       }
 
-      unsubProfile = subscribeToPlayerProfile(user.uid, (prof) => {
+      if (cancelled) return;
+      unsubProfile = subscribeToPlayerProfile(verifiedUid, (prof) => {
         setPlayerProfile(prof);
       });
       unsubLeaderboard = subscribeToLeaderboard((players) => {
@@ -697,28 +730,41 @@ export default function App() {
       unsubOpen = subscribeToOpenMatches((matches) => {
         setOpenMatches(matches);
       });
-      unsubMyMatches = subscribeToMyMatches(user.uid, (matches) => {
+      unsubMyMatches = subscribeToMyMatches(verifiedUid, (matches) => {
         setMyOnlineMatches(matches);
       });
-    });
+    })();
 
     return () => {
-      cleanupSubs();
-      unsubAuth();
+      cancelled = true;
+      unsubProfile?.();
+      unsubLeaderboard?.();
+      unsubOpen?.();
+      unsubMyMatches?.();
     };
-  }, [savedActiveSnapshot]);
+  }, [authUser, verifiedUid, savedActiveSnapshot, verifiedRefreshTick]);
 
-  // Sync visual prefs to cloud account when signed in & online
+  // Live online presence heartbeat (keeps player visible in "Players Online Now")
   useEffect(() => {
-    if (!authUser || !cloudPrefsLoadedRef.current || !isOnlineNetwork) return;
-    syncPrivateAccountPrefs(authUser.uid, authUser.email ?? '', {
+    if (!verifiedUid || !isOnlineNetwork) return;
+    touchPlayerPresence(verifiedUid).catch(() => {});
+    const hb = window.setInterval(() => {
+      touchPlayerPresence(verifiedUid).catch(() => {});
+    }, 60_000);
+    return () => window.clearInterval(hb);
+  }, [verifiedUid, isOnlineNetwork]);
+
+  // Sync visual prefs to cloud account when signed in, verified & online
+  useEffect(() => {
+    if (!authUser || !verifiedUid || !cloudPrefsLoadedRef.current || !isOnlineNetwork) return;
+    syncPrivateAccountPrefs(verifiedUid, authUser.email ?? '', {
       theme,
       viewDim,
       showCoordinates,
     }).catch(() => {
       // ignore transient offline sync failures; localStorage always holds local truth
     });
-  }, [authUser, isOnlineNetwork, theme, viewDim, showCoordinates]);
+  }, [authUser, verifiedUid, isOnlineNetwork, theme, viewDim, showCoordinates]);
 
   // Atomic ELO & W/L/D self-settlement for any finished online matches
   useEffect(() => {
@@ -744,7 +790,7 @@ export default function App() {
   useEffect(() => {
     if (
       !activeMatchId ||
-      !authUser ||
+      !verifiedUid ||
       (activeMatchStatus !== 'active' && activeMatchStatus !== 'finished')
     ) {
       setMatchMessages([]);
@@ -753,7 +799,7 @@ export default function App() {
       return;
     }
 
-    const unsub = subscribeToMatchMessages(activeMatchId, authUser.uid, (msgs) => {
+    const unsub = subscribeToMatchMessages(activeMatchId, verifiedUid, (msgs) => {
       setMatchMessages(msgs);
       if (drawerOpen && drawerTab === 'online') {
         lastSeenMessageCountRef.current = msgs.length;
@@ -762,7 +808,7 @@ export default function App() {
         const delta = Math.max(0, msgs.length - lastSeenMessageCountRef.current);
         if (delta > 0) {
           const newest = msgs[msgs.length - 1];
-          if (newest && newest.senderUid !== authUser.uid) {
+          if (newest && newest.senderUid !== verifiedUid) {
             setUnreadChatCount((prev) => prev + delta);
           }
           lastSeenMessageCountRef.current = msgs.length;
@@ -773,7 +819,7 @@ export default function App() {
     return () => {
       unsub();
     };
-  }, [activeMatchId, activeMatchStatus, authUser, drawerOpen, drawerTab]);
+  }, [activeMatchId, activeMatchStatus, verifiedUid, drawerOpen, drawerTab]);
 
   useEffect(() => {
     if (drawerOpen && drawerTab === 'online') {
@@ -784,25 +830,25 @@ export default function App() {
 
   // Subscribe to currently active online match document
   useEffect(() => {
-    if (!activeMatchId || !authUser) {
+    if (!activeMatchId || !verifiedUid) {
       setActiveOnlineMatch(null);
       return;
     }
     return subscribeToMatch(activeMatchId, (match) => {
       setActiveOnlineMatch(match);
     });
-  }, [activeMatchId, authUser]);
+  }, [activeMatchId, verifiedUid]);
 
   // Subscribe to today's Daily Tactical Puzzle persistent fastest-solve leaderboard
   useEffect(() => {
-    if (!authUser) {
+    if (!verifiedUid) {
       setDailyLeaderboard([]);
       return;
     }
     return subscribeToDailyPuzzleLeaderboard(dailyDateKey, (entries) => {
       setDailyLeaderboard(entries);
     });
-  }, [authUser, dailyDateKey]);
+  }, [verifiedUid, dailyDateKey]);
 
   const myDailySolve = useMemo(() => {
     if (!authUser) return null;
@@ -935,6 +981,7 @@ export default function App() {
         cameraLocked,
         showCoordinates,
         animateMoves,
+        boardScale,
         muted: audioSettings.masterMuted,
         audioSettings,
         puzzleRating,
@@ -954,6 +1001,7 @@ export default function App() {
     cameraLocked,
     showCoordinates,
     animateMoves,
+    boardScale,
     audioSettings,
     puzzleRating,
     puzzleStreak,
@@ -973,13 +1021,17 @@ export default function App() {
     [puzzleSolvedDates, localDailySolves, myDailySolve, dailyDateKey]
   );
 
-  // Reconstruct live chess.js position at `viewPly`
+  // Reconstruct live chess.js position at `viewPly` (never throws on malformed saved SAN/FEN)
   const { displayedChess, displayedFen, lastMoveSquares, isViewingHistory, liveChess } = useMemo(() => {
-    const live = new Chess(startFen);
+    const live = safeCreateChess(startFen);
     let lastM: Move | null = null;
     for (let i = 0; i < sanHistory.length; i++) {
-      const m = live.move(sanHistory[i]);
-      if (i === viewPly - 1) lastM = m;
+      try {
+        const m = live.move(sanHistory[i]);
+        if (i === viewPly - 1) lastM = m;
+      } catch {
+        break;
+      }
     }
 
     const isHist = viewPly < sanHistory.length;
@@ -993,10 +1045,14 @@ export default function App() {
       };
     }
 
-    const hist = new Chess(startFen);
+    const hist = safeCreateChess(startFen);
     let histLast: Move | null = null;
     for (let i = 0; i < viewPly; i++) {
-      histLast = hist.move(sanHistory[i]);
+      try {
+        histLast = hist.move(sanHistory[i]);
+      } catch {
+        break;
+      }
     }
     return {
       displayedChess: hist,
@@ -1034,10 +1090,18 @@ export default function App() {
       try {
         probe.loadPgn(activeOnlineMatch.pgn);
       } catch {
-        probe.load(activeOnlineMatch.fen);
+        try {
+          if (activeOnlineMatch.fen) probe.load(activeOnlineMatch.fen);
+        } catch {
+          // keep default start position
+        }
       }
     } else if (activeOnlineMatch.fen && activeOnlineMatch.fen !== START_FEN) {
-      probe.load(activeOnlineMatch.fen);
+      try {
+        probe.load(activeOnlineMatch.fen);
+      } catch {
+        // keep default start position
+      }
     }
 
     const nextHistory = probe.history();
@@ -1179,7 +1243,8 @@ export default function App() {
   // Standard formatted PGN string with metadata headers for clean clipboard sharing
   const formattedPgn = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10).replace(/-/g, '.');
-    const engineLabel = `ChessNova Engine (${DIFFICULTY_PROFILES[config.difficulty].label} ${DIFFICULTY_PROFILES[config.difficulty].elo})`;
+    const activeDiffProfile = DIFFICULTY_PROFILES[normalizeDifficultyId(config.difficulty)];
+    const engineLabel = `ChessNova Engine (${activeDiffProfile.label} ${activeDiffProfile.elo})`;
     const whiteName =
       config.mode === 'online' && activeOnlineMatch
         ? activeOnlineMatch.whiteName
@@ -1473,8 +1538,14 @@ export default function App() {
         return true;
       }
 
-      const nextChess = new Chess(startFen);
-      for (const s of sanHistory) nextChess.move(s);
+      const nextChess = safeCreateChess(startFen);
+      for (const s of sanHistory) {
+        try {
+          nextChess.move(s);
+        } catch {
+          break;
+        }
+      }
 
       let applied: Move | null = null;
       try {
@@ -1553,6 +1624,8 @@ export default function App() {
       const nowMs = performance.now();
       const moveDurationMs = Math.max(20, Math.round(nowMs - turnStartMsRef.current));
       turnStartMsRef.current = nowMs;
+      lastTickSecondRef.current = -1;
+      setTurnElapsedSec(0);
 
       const nextHistory = [...sanHistory, applied.san];
       setSanHistory(nextHistory);
@@ -1591,9 +1664,20 @@ export default function App() {
             }
             openingReplyTimerRef.current = window.setTimeout(() => {
               if (token !== openingTokenRef.current) return;
-              const afterReply = new Chess(startFen);
-              for (const s of nextHistory) afterReply.move(s);
-              const replyMove = afterReply.move(oppStep.san);
+              const afterReply = safeCreateChess(startFen);
+              for (const s of nextHistory) {
+                try {
+                  afterReply.move(s);
+                } catch {
+                  break;
+                }
+              }
+              let replyMove: Move | null = null;
+              try {
+                replyMove = afterReply.move(oppStep.san);
+              } catch {
+                replyMove = null;
+              }
               if (!replyMove) return;
 
               let replyCastle: { from: Square; to: Square } | undefined;
@@ -1732,9 +1816,20 @@ export default function App() {
               const rFrom = oppUci.slice(0, 2) as Square;
               const rTo = oppUci.slice(2, 4) as Square;
               const rPromo = oppUci.length > 4 ? (oppUci[4] as PieceSymbol) : undefined;
-              const afterReply = new Chess(startFen);
-              for (const s of nextHistory) afterReply.move(s);
-              const replyMove = afterReply.move({ from: rFrom, to: rTo, promotion: rPromo });
+              const afterReply = safeCreateChess(startFen);
+              for (const s of nextHistory) {
+                try {
+                  afterReply.move(s);
+                } catch {
+                  break;
+                }
+              }
+              let replyMove: Move | null = null;
+              try {
+                replyMove = afterReply.move({ from: rFrom, to: rTo, promotion: rPromo });
+              } catch {
+                replyMove = null;
+              }
               if (replyMove) {
                 soundEngine.playMove();
                 setLastMoveAnim({ from: replyMove.from, to: replyMove.to });
@@ -1814,6 +1909,9 @@ export default function App() {
         }));
       }
       setAwaitingClockPunch(null);
+      turnStartMsRef.current = performance.now();
+      lastTickSecondRef.current = -1;
+      setTurnElapsedSec(0);
     },
     [awaitingClockPunch, gameOver, activeTimeControl.incrementSeconds]
   );
@@ -1960,6 +2058,7 @@ export default function App() {
       initialPrefs.animateMoves
     );
     sceneRef.current = scene;
+    scene.setBoardScale(initialPrefs.boardScale);
     if (savedActiveSnapshot) {
       scene.setTitleShowcase(false);
       const sidePreset: CameraPreset =
@@ -1993,6 +2092,11 @@ export default function App() {
   useEffect(() => {
     sceneRef.current?.setAnimateMoves(animateMoves);
   }, [animateMoves]);
+
+  // Sync mobile/portrait board zoom scale to 3D scene
+  useEffect(() => {
+    sceneRef.current?.setBoardScale(boardScale);
+  }, [boardScale]);
 
   // Sync Title Showcase camera mode
   useEffect(() => {
@@ -2166,6 +2270,17 @@ export default function App() {
     hideEngineAssist,
   ]);
 
+  // Live per-turn elapsed seconds ticker for Touch Clock & Tap-Out awareness
+  useEffect(() => {
+    if (phase !== 'playing' || gameOver || (config.mode === 'bot' && botPaused)) {
+      return;
+    }
+    const tick = window.setInterval(() => {
+      setTurnElapsedSec(Math.max(0, Math.floor((performance.now() - turnStartMsRef.current) / 1000)));
+    }, 500);
+    return () => window.clearInterval(tick);
+  }, [phase, gameOver, config.mode, botPaused]);
+
   // Chess Clocks tick (active during timed AI, Local, Bot, or live Online games after move 1)
   useEffect(() => {
     const isTimedOnline =
@@ -2192,10 +2307,44 @@ export default function App() {
     const interval = window.setInterval(() => {
       setClocks((prev) => {
         const nextVal = Math.max(0, prev[turn] - 0.1);
+
+        // Distinct final-10s tick-tock time pressure cue
+        if (nextVal > 0 && nextVal <= 10) {
+          const wholeSec = Math.ceil(nextVal);
+          if (wholeSec !== lastTickSecondRef.current) {
+            lastTickSecondRef.current = wholeSec;
+            soundEngine.playClockTickTock(wholeSec % 2 === 0, wholeSec);
+          }
+        }
+
         if (nextVal <= 0 && !flagged) {
           flagged = true;
           const winner: Color = turn === 'w' ? 'b' : 'w';
+          const pacing = computeMovePacingSummary(
+            sanHistory,
+            moveTimesMs,
+            safeCreateChess(startFen).turn()
+          );
+          const totalMatchMs = Math.max(
+            1000,
+            Math.round(performance.now() - matchStartMsRef.current)
+          );
+          const awaitingTapOut = awaitingClockPunch === turn;
+          const opponentRemainingSec = turn === 'w' ? prev.b : prev.w;
+          const timeoutSummary: TimeoutSummary = {
+            timedOutColor: turn,
+            totalMatchMs,
+            movesPlayed: sanHistory.length,
+            whiteTotalMs: pacing.white.totalMs,
+            blackTotalMs: pacing.black.totalMs,
+            whiteAvgMs: pacing.white.avgMs,
+            blackAvgMs: pacing.black.avgMs,
+            opponentRemainingSec,
+            awaitingTapOut,
+          };
+
           if (isTimedOnline && activeOnlineMatch) {
+            setTimeoutBanner(timeoutSummary);
             finishOnlineMatch({
               match: activeOnlineMatch,
               winner,
@@ -2209,9 +2358,11 @@ export default function App() {
             const over: GameOverState = {
               winner,
               resultCode: winner === 'w' ? '1-0' : '0-1',
-              reason: 'Time Expired',
+              reason: awaitingTapOut ? 'Tap-Out Time Expired' : 'Time Expired',
+              timeoutSummary,
             };
             setAwaitingClockPunch(null);
+            setTimeoutBanner(timeoutSummary);
             setGameOver(over);
             setShowGameOverModal(true);
             soundEngine.playGameOver(config.mode !== 'ai' || winner === config.playerColor);
@@ -2233,6 +2384,8 @@ export default function App() {
     config.playerColor,
     activeOnlineMatch,
     sanHistory,
+    moveTimesMs,
+    startFen,
     liveChess,
     recordFinishedGame,
   ]);
@@ -2285,7 +2438,11 @@ export default function App() {
       setStartFen(START_FEN);
       setSanHistory([]);
       setMoveTimesMs([]);
+      setTimeoutBanner(null);
+      setTurnElapsedSec(0);
+      lastTickSecondRef.current = -1;
       turnStartMsRef.current = performance.now();
+      matchStartMsRef.current = performance.now();
       setViewPly(0);
 
       const sidePreset: CameraPreset = line.side === 'b' ? 'black' : 'white';
@@ -2363,7 +2520,11 @@ export default function App() {
       setAiThinking(false);
       setBotPaused(false);
       setAwaitingClockPunch(null);
+      setTimeoutBanner(null);
+      setTurnElapsedSec(0);
+      lastTickSecondRef.current = -1;
       turnStartMsRef.current = performance.now();
+      matchStartMsRef.current = performance.now();
 
       if (nextConfig.mode === 'puzzle') {
         const puz = customPuzzle ?? CURATED_PUZZLES[0];
@@ -2374,7 +2535,7 @@ export default function App() {
         setSanHistory([]);
         setMoveTimesMs([]);
         setViewPly(0);
-        const puzTurn = new Chess(puz.fen).turn();
+        const puzTurn = safeCreateChess(puz.fen).turn();
         sceneRef.current?.setCameraPreset(puzTurn === 'w' ? 'white' : 'black');
         setBoard2dFlipped(puzTurn === 'b');
         return;
@@ -2450,7 +2611,11 @@ export default function App() {
       setAiThinking(false);
       setBotPaused(false);
       setAwaitingClockPunch(null);
+      setTimeoutBanner(null);
+      setTurnElapsedSec(0);
+      lastTickSecondRef.current = -1;
       turnStartMsRef.current = performance.now();
+      matchStartMsRef.current = performance.now();
       setActiveMatchId(match.matchId);
       setActiveOnlineMatch(match);
 
@@ -2493,7 +2658,12 @@ export default function App() {
 
   const handleRefreshVerification = useCallback(async (): Promise<boolean> => {
     const user = await refreshAuthUser();
-    if (user) setAuthUser(user);
+    if (user) {
+      setAuthUser(user);
+      if (user.emailVerified) {
+        setVerifiedRefreshTick((t) => t + 1);
+      }
+    }
     return Boolean(user?.emailVerified);
   }, []);
 
@@ -2503,16 +2673,17 @@ export default function App() {
 
   const handleUpdateProfile = useCallback(
     async (displayName: string, bio: string) => {
-      if (!authUser) return;
-      await updatePlayerProfileInfo(
-        authUser.uid,
-        displayName,
-        bio,
-        playerProfile?.photoURL ?? authUser.photoURL ?? ''
-      );
-      // Keep local offline identity in sync
+      // Always persist local offline identity immediately so offline & signed-out edits work reliably
       const updated = saveLocalPlayerIdentity(displayName, bio);
       setLocalIdentity(updated);
+      if (authUser?.emailVerified) {
+        await updatePlayerProfileInfo(
+          authUser.uid,
+          updated.displayName,
+          updated.bio,
+          playerProfile?.photoURL ?? authUser.photoURL ?? ''
+        );
+      }
     },
     [authUser, playerProfile]
   );
@@ -2542,6 +2713,42 @@ export default function App() {
       return null;
     },
     [playerProfile, handleEnterOnlineMatch]
+  );
+
+  const handleQuickMatch = useCallback(
+    async (
+      timeControlId: string
+    ): Promise<{ action: 'joined' | 'created'; match?: OnlineMatchDoc; error?: string }> => {
+      if (!playerProfile || !authUser?.emailVerified) {
+        return {
+          action: 'created',
+          error: 'Sign in with Google (Gmail) first to connect with online players.',
+        };
+      }
+      const candidates = openMatches.filter(
+        (m) => m.creatorUid !== authUser.uid && m.status === 'waiting'
+      );
+      const exactTc = candidates.find((m) => m.timeControlId === timeControlId);
+      const target = exactTc ?? candidates[0];
+
+      if (target) {
+        const joined = await joinOnlineMatch(target.roomCode, playerProfile);
+        if (joined.match) {
+          handleEnterOnlineMatch(joined.match);
+          return { action: 'joined', match: joined.match };
+        }
+      }
+
+      const created = await createOnlineMatch({
+        profile: playerProfile,
+        preferredColor: 'random',
+        timeControlId,
+        isPublic: true,
+      });
+      handleEnterOnlineMatch(created);
+      return { action: 'created', match: created };
+    },
+    [playerProfile, authUser, openMatches, handleEnterOnlineMatch]
   );
 
   const handleAbortWaitingMatch = useCallback(
@@ -2652,7 +2859,7 @@ export default function App() {
           explicitLevel ??
           (progressiveHint ? (Math.min(5, progressiveHint.level + 1) as 1 | 2 | 3 | 4 | 5) : 1);
         const step = activeOpening.steps[openingStepIdx];
-        const probe = new Chess(displayedFen);
+        const probe = safeCreateChess(displayedFen);
         let m: Move | null = null;
         try {
           m = probe.move(step.san);
@@ -2688,8 +2895,13 @@ export default function App() {
         const from = uci.slice(0, 2) as Square;
         const to = uci.slice(2, 4) as Square;
         const promo = uci.length > 4 ? (uci[4] as PieceSymbol) : undefined;
-        const probe = new Chess(displayedFen);
-        const m = probe.move({ from, to, promotion: promo });
+        const probe = safeCreateChess(displayedFen);
+        let m: Move | null = null;
+        try {
+          m = probe.move({ from, to, promotion: promo });
+        } catch {
+          m = null;
+        }
         const piece = displayedChess.get(from);
         if (m && piece) {
           setProgressiveHint({
@@ -3095,7 +3307,7 @@ export default function App() {
           ? 'w'
           : 'b'
         : config.mode === 'puzzle' && activePuzzle
-          ? new Chess(activePuzzle.fen).turn() === 'b'
+          ? safeCreateChess(activePuzzle.fen).turn() === 'b'
             ? 'w'
             : 'b'
           : config.mode === 'ai' && config.playerColor === 'b'
@@ -3115,9 +3327,9 @@ export default function App() {
       : config.mode === 'opening' && activeOpening
         ? `${activeOpening.eco} · ${activeOpening.name}`
         : config.mode === 'bot'
-          ? `Black Bot (${DIFFICULTY_PROFILES[config.botBlackDifficulty ?? 'advanced'].elo})`
+          ? `Black Bot (${DIFFICULTY_PROFILES[normalizeDifficultyId(config.botBlackDifficulty ?? 'advanced')].elo})`
           : config.mode === 'ai'
-            ? `Engine ${DIFFICULTY_PROFILES[config.difficulty].elo}`
+            ? `Engine ${DIFFICULTY_PROFILES[normalizeDifficultyId(config.difficulty)].elo}`
             : config.mode === 'puzzle'
               ? `${isDailyPuzzleActive ? 'Daily' : 'Puzzle'} · ${activePuzzle?.title ?? 'Tactics'}`
               : topColor === 'b'
@@ -3132,7 +3344,7 @@ export default function App() {
       : config.mode === 'opening' && activeOpening
         ? `${playerProfile?.displayName || 'You'} (${activeOpening.side === 'w' ? 'White' : 'Black'})`
         : config.mode === 'bot'
-          ? `White Bot (${DIFFICULTY_PROFILES[config.botWhiteDifficulty ?? 'intermediate'].elo})`
+          ? `White Bot (${DIFFICULTY_PROFILES[normalizeDifficultyId(config.botWhiteDifficulty ?? 'intermediate')].elo})`
           : config.mode === 'ai'
             ? `${playerProfile?.displayName || 'You'} (${bottomColor === 'w' ? 'W' : 'B'})`
             : config.mode === 'puzzle'
@@ -3186,6 +3398,7 @@ export default function App() {
             flipped={board2dFlipped}
             theme={theme}
             showCoordinates={showCoordinates}
+            boardScale={boardScale}
             selectedSquare={selectedSquare}
             legalTargets={legalTargets}
             captureTargets={captureTargets}
@@ -3525,7 +3738,46 @@ export default function App() {
             </div>
 
             {/* Ultra-Slim Contextual Mode Alerts (Only shown when actionable or popped up) */}
-            <div className="flex justify-center">
+            <div className="flex flex-col items-center gap-1.5">
+              {timeoutBanner && gameOver && (
+                <div className="hud-reveal-down pointer-events-auto w-full max-w-[min(560px,95vw)] bg-[#141722]/96 border border-red-400/45 rounded-xl px-3 py-2 shadow-2xl flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Clock className="w-4 h-4 text-red-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#F4F1EA]">
+                        {timeoutBanner.timedOutColor === 'w' ? 'White' : 'Black'}{' '}
+                        {timeoutBanner.awaitingTapOut ? 'Tap-Out Timed Out' : 'Timed Out'} ·{' '}
+                        <span className="text-[#D4A359]">
+                          Total {formatMoveDurationMs(timeoutBanner.totalMatchMs)}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-[#B8B4A9] font-mono-tabular">
+                        {timeoutBanner.movesPlayed} moves · W {formatMoveDurationMs(timeoutBanner.whiteTotalMs)} · B{' '}
+                        {formatMoveDurationMs(timeoutBanner.blackTotalMs)} · Opp left{' '}
+                        {formatClock(timeoutBanner.opponentRemainingSec)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowGameOverModal(true)}
+                      className="px-2 py-1 rounded bg-[#D4A359] text-[#111216] font-semibold text-[10px] cursor-pointer"
+                    >
+                      Details
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTimeoutBanner(null)}
+                      aria-label="Dismiss timeout notification"
+                      className="p-1 rounded text-[#9C9990] hover:text-[#F4F1EA] hover:bg-white/10 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {config.mode === 'online' && activeOnlineMatch?.status === 'waiting' && (
                 <div className="pointer-events-auto inline-flex items-center gap-2 bg-[#101219]/90 border border-[#D4A359]/40 rounded-md px-2.5 py-1 text-[11px]">
                   <span className="text-[#B8B4A9]">Room</span>
@@ -3841,11 +4093,18 @@ export default function App() {
                         <span className="font-mono-tabular text-xs font-bold">
                           {formatClock(clocks[side])}
                         </span>
-                        {needsPunch && (
+                        {needsPunch ? (
                           <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider font-bold bg-[#111216]/15 px-1.5 py-0.5 rounded">
                             <Hand className="w-3 h-3" />
-                            Tap
+                            Tap{turnElapsedSec > 0 ? ` · ${formatClock(turnElapsedSec)}` : ''}
                           </span>
+                        ) : (
+                          isTicking &&
+                          turnElapsedSec > 0 && (
+                            <span className="text-[9px] font-mono-tabular text-[#D4A359]/85">
+                              +{formatClock(turnElapsedSec)}
+                            </span>
+                          )
                         )}
                       </button>
                     );
@@ -4123,6 +4382,39 @@ export default function App() {
                       ))}
                     </div>
 
+                    {/* Quick Mobile/Portrait Board Size Stepper */}
+                    <div className="flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-[#171A24] border border-white/8">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playUiClick();
+                          setBoardScale((s) => Math.max(0.65, Math.round((s - 0.05) * 100) / 100));
+                        }}
+                        disabled={boardScale <= 0.65}
+                        title="Shrink board size"
+                        aria-label="Shrink board size"
+                        className="p-0.5 rounded text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="text-[10px] font-mono-tabular text-[#D4A359] px-1 min-w-[30px] text-center">
+                        {Math.round(boardScale * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playUiClick();
+                          setBoardScale((s) => Math.min(1.0, Math.round((s + 0.05) * 100) / 100));
+                        }}
+                        disabled={boardScale >= 1.0}
+                        title="Enlarge board size"
+                        aria-label="Enlarge board size"
+                        className="p-0.5 rounded text-[#C8C4BA] hover:text-[#F4F1EA] hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+
                     {!gameOver &&
                       ((config.mode === 'online' && activeOnlineMatch?.status === 'active') ||
                         ((config.mode === 'ai' || config.mode === 'local') && sanHistory.length > 0)) && (
@@ -4241,7 +4533,7 @@ export default function App() {
         }}
         sanHistory={sanHistory}
         moveTimesMs={moveTimesMs}
-        startTurn={new Chess(startFen).turn()}
+        startTurn={safeCreateChess(startFen).turn()}
         viewPly={viewPly}
         onJumpToPly={(ply) => {
           setViewPly(ply);
@@ -4293,6 +4585,8 @@ export default function App() {
           soundEngine.playUiClick();
           setAnimateMoves((v) => !v);
         }}
+        boardScale={boardScale}
+        onChangeBoardScale={(next) => setBoardScale(clampBoardScale(next, 1))}
         authUser={authUser}
         authLoading={authLoading}
         isOnlineNetwork={isOnlineNetwork}
@@ -4319,6 +4613,7 @@ export default function App() {
         }}
         onCreateOnlineMatch={handleCreateOnlineMatch}
         onJoinOnlineMatch={handleJoinOnlineMatch}
+        onQuickMatch={handleQuickMatch}
         onOpenExistingMatch={handleEnterOnlineMatch}
         onAbortWaitingMatch={handleAbortWaitingMatch}
         onReplayOnlineMatch={handleReplayOnlineMatch}

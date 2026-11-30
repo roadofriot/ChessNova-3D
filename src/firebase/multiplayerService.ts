@@ -196,9 +196,21 @@ export async function updatePlayerProfileInfo(
   }
 }
 
+export async function touchPlayerPresence(uid: string): Promise<void> {
+  if (!uid) return;
+  try {
+    await updateDoc(doc(db, 'players', uid), {
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Presence heartbeat is best-effort; ignore transient offline or permission errors.
+  }
+}
+
 export function subscribeToPlayerProfile(
   uid: string,
-  onData: (profile: PlayerProfile | null) => void
+  onData: (profile: PlayerProfile | null) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const path = `players/${uid}`;
   return onSnapshot(
@@ -207,13 +219,15 @@ export function subscribeToPlayerProfile(
       onData(snap.exists() ? (snap.data() as PlayerProfile) : null);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      console.warn(`[Firestore ${OperationType.GET} ${path}]`, error);
+      onError?.(error);
     }
   );
 }
 
 export function subscribeToLeaderboard(
-  onData: (players: PlayerProfile[]) => void
+  onData: (players: PlayerProfile[]) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const path = 'players';
   const q = query(collection(db, 'players'), where('isPublic', '==', true), limit(100));
@@ -230,13 +244,15 @@ export function subscribeToLeaderboard(
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      console.warn(`[Firestore ${OperationType.LIST} ${path}]`, error);
+      onError?.(error);
     }
   );
 }
 
 export function subscribeToOpenMatches(
-  onData: (matches: OnlineMatchDoc[]) => void
+  onData: (matches: OnlineMatchDoc[]) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const path = 'matches';
   const q = query(
@@ -258,7 +274,8 @@ export function subscribeToOpenMatches(
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      console.warn(`[Firestore ${OperationType.LIST} ${path}]`, error);
+      onError?.(error);
     }
   );
 }
@@ -293,7 +310,7 @@ export function subscribeToMyMatches(
       emitMerged();
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'matches');
+      console.warn(`[Firestore ${OperationType.LIST} matches(white)]`, error);
     }
   );
 
@@ -305,7 +322,7 @@ export function subscribeToMyMatches(
       emitMerged();
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'matches');
+      console.warn(`[Firestore ${OperationType.LIST} matches(black)]`, error);
     }
   );
 
@@ -317,7 +334,8 @@ export function subscribeToMyMatches(
 
 export function subscribeToMatch(
   matchId: string,
-  onData: (match: OnlineMatchDoc | null) => void
+  onData: (match: OnlineMatchDoc | null) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const path = `matches/${matchId}`;
   return onSnapshot(
@@ -326,7 +344,8 @@ export function subscribeToMatch(
       onData(snap.exists() ? (snap.data() as OnlineMatchDoc) : null);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      console.warn(`[Firestore ${OperationType.GET} ${path}]`, error);
+      onError?.(error);
     }
   );
 }
@@ -489,10 +508,18 @@ export async function submitOnlineMove(params: {
     try {
       chess.loadPgn(match.pgn);
     } catch {
-      chess.load(match.fen);
+      try {
+        chess.load(match.fen);
+      } catch {
+        return false;
+      }
     }
   } else if (match.fen !== START_FEN) {
-    chess.load(match.fen);
+    try {
+      chess.load(match.fen);
+    } catch {
+      return false;
+    }
   }
 
   let applied = null;
@@ -714,7 +741,7 @@ export function subscribeToMatchMessages(
       onData(list);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, `matches/${matchId}/messages`);
+      console.warn(`[Firestore ${OperationType.LIST} matches/${matchId}/messages]`, err);
     }
   );
 }

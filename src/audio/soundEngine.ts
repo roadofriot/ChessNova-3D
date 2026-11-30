@@ -435,6 +435,56 @@ class ChessSoundEngine {
     thud.stop(now + 0.07);
   }
 
+  // Distinct alternating mechanical tick-tock for the final 10 seconds of a player's clock
+  public playClockTickTock(isTick: boolean, secondsLeft = 10): void {
+    const master = this.getMasterGain();
+    if (this.settings.masterMuted || master <= 0.001) return;
+    const ctx = this.ensureContext('uiClicks');
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Gradually increase urgency slightly as clock drops from 10s down to 1s
+    const clampedSec = Math.max(1, Math.min(10, secondsLeft));
+    const urgency = 1 + ((10 - clampedSec) / 10) * 0.45;
+    const baseGain = 0.11 * master * urgency;
+
+    // Crisp mechanical escapement click (higher pitch for "tick", deeper for "tock")
+    const clickOsc = ctx.createOscillator();
+    const clickGain = ctx.createGain();
+    clickOsc.type = 'triangle';
+    const startFreq = isTick ? 1780 : 1260;
+    const endFreq = isTick ? 920 : 640;
+    clickOsc.frequency.setValueAtTime(startFreq, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.018);
+    clickGain.gain.setValueAtTime(baseGain, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.026);
+    clickOsc.connect(clickGain);
+    clickGain.connect(ctx.destination);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.03);
+
+    // Filtered metallic escapement snap
+    const bufLen = Math.floor(ctx.sampleRate * 0.014);
+    const buffer = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.22));
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(isTick ? 2800 : 1950, now);
+    filter.Q.setValueAtTime(3.2, now);
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(baseGain * 0.85, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.015);
+    noise.connect(filter);
+    filter.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(now);
+  }
+
   public playSelect(): void {
     this.woodThock('uiClicks', 0, 320, 0.09);
   }

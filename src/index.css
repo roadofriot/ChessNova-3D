@@ -52,24 +52,41 @@
 }
 
 /* Subtle pulse highlight on last-move squares during post-game review */
+@keyframes reviewSquareArrive {
+  0% {
+    opacity: 0.96;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 0.65;
+    transform: scale(1);
+  }
+}
+
 @keyframes reviewSquarePulse {
   0%,
   100% {
-    opacity: 0.42;
-    box-shadow: inset 0 0 0 2px rgba(245, 200, 107, 0.5);
+    opacity: 0.36;
+    box-shadow: inset 0 0 0 2px var(--review-ring-soft, rgba(245, 200, 107, 0.45));
   }
   50% {
-    opacity: 0.9;
-    box-shadow: inset 0 0 0 3px rgba(253, 230, 138, 0.92);
+    opacity: 0.88;
+    box-shadow:
+      inset 0 0 0 3px var(--review-ring-bright, rgba(253, 230, 138, 0.92)),
+      inset 0 0 12px var(--review-ring-soft, rgba(245, 200, 107, 0.45));
   }
 }
 
 .review-move-pulse-from {
-  animation: reviewSquarePulse 2.1s ease-in-out infinite;
+  animation:
+    reviewSquareArrive 360ms cubic-bezier(0.22, 1, 0.36, 1) 1,
+    reviewSquarePulse 2.2s ease-in-out 0ms infinite;
 }
 
 .review-move-pulse-to {
-  animation: reviewSquarePulse 2.1s ease-in-out 0.35s infinite;
+  animation:
+    reviewSquareArrive 420ms cubic-bezier(0.22, 1, 0.36, 1) 120ms 1,
+    reviewSquarePulse 2.2s ease-in-out 340ms infinite;
 }
 
 /* Subtle fade-in & slide-down reveal for distraction-free HUD & controls */

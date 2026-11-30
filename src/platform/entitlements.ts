@@ -155,15 +155,18 @@ export function createBillingAdapter(opts: {
       }
 
       if (opts.provider === 'stripe-web' && opts.checkoutUrl) {
-        if (typeof window !== 'undefined') {
-          const sep = opts.checkoutUrl.includes('?') ? '&' : '?';
-          window.open(`${opts.checkoutUrl}${sep}plan=${targetTier}`, '_blank', 'noopener');
-        }
         trackEvent('plan_upgrade_viewed', { tier: targetTier, provider: 'stripe-web' });
         return {
           ok: true,
           mode: 'external-redirect',
-          message: `Opened checkout for ${plan.name}.`,
+          message: `Stripe checkout configured for ${plan.name}. Preview mode activated locally.`,
+          nextState: {
+            ...current,
+            tier: targetTier,
+            status: 'active',
+            billingSource: 'stripe-web',
+            updatedAtIso: new Date().toISOString(),
+          },
         };
       }
 
